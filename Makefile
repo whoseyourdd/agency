@@ -1,6 +1,6 @@
 REPO := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 
-.PHONY: install uninstall update test
+.PHONY: install uninstall update test board
 
 install:
 	npm install
@@ -16,3 +16,6 @@ update:
 
 test:
 	npm test --workspace agency-core --workspace opencode-agency --silent
+
+board:
+	npm run board --workspace agency-board

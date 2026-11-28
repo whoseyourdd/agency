@@ -87,6 +87,20 @@ are refused. Ticket ids are `<prefix>-<slug>` (`feat`, `fix`, `chore`,
 returns it to the queue after the blocker is resolved; `tickets_pause` /
 `tickets_abort` are the kill switches.
 
+## Dashboard
+
+`make board` starts the local web dashboard at <http://127.0.0.1:4317>. It
+reads `.agency/tickets.yaml`, the board threads, and `git log --all`; the
+browser polls `/api/state` every 3 s, so an idle board costs no model tokens.
+
+Panels: ticket status columns with a completion bar, the recent git graph,
+per-ticket and run spend against the guard caps, and a live session panel. The
+session panel can create OpenCode sessions and send prompts you type; those
+prompts are the only model calls the board can cause. Session and cost panels
+need OpenCode running (`OPENCODE_URL`, default `http://127.0.0.1:4096`);
+without it they show as unavailable while the rest of the board keeps working.
+Stop with ctrl-c.
+
 ## What is in the box
 
 | Package | Role |
