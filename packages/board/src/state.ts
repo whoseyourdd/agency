@@ -16,6 +16,8 @@ const run = promisify(execFile);
 const DEFAULT_OPENCODE_URL = "http://127.0.0.1:4096";
 const SESSION_TITLE_PREFIX = "agency:";
 const COST_TIMEOUT_MS = 2_000;
+/** The dashboard graph shows the current run, not the whole repository history. */
+const GIT_GRAPH_LIMIT = 25;
 
 /** One commit row of `git log --all`, enough to draw the dashboard ladder. */
 export interface GitCommit {
@@ -50,7 +52,10 @@ export interface BoardState {
   tickets: Ticket[];
   attempts: Attempt[];
   threads: Record<string, BoardPost[]>;
+  /** At most `GIT_GRAPH_LIMIT` commits, most recent first. */
   gitGraph: GitCommit[];
+  /** Commits reachable from all refs, so the widget can flag a truncated graph. */
+  gitGraphTotal: number;
   costs: BoardCosts;
 }
 
@@ -71,7 +76,7 @@ export async function loadBoardState(options: BoardStateOptions): Promise<BoardS
   const board = new Board(stateDir);
   const threads: Record<string, BoardPost[]> = {};
   for (const thread of board.threads()) threads[thread] = board.read(thread);
-  const [gitGraph, costs] = await Promise.all([
+  const [git, costs] = await Promise.all([
     readGitGraph(repoRoot),
     readCosts(store.tickets, store.attempts, options),
   ]);
@@ -80,7 +85,8 @@ export async function loadBoardState(options: BoardStateOptions): Promise<BoardS
     tickets: store.tickets,
     attempts: store.attempts,
     threads,
-    gitGraph,
+    gitGraph: git.commits,
+    gitGraphTotal: git.total,
     costs,
   };
 }
@@ -160,20 +166,20 @@ function withinAttempt(createdAt: number, attempt: Attempt, now: number): boolea
 
 const FIELDS = "\x1f";
 
-async function readGitGraph(repoRoot: string): Promise<GitCommit[]> {
+async function readGitGraph(repoRoot: string): Promise<{ commits: GitCommit[]; total: number }> {
   const pretty = ["%H", "%h", "%P", "%D", "%aI", "%s"].join(FIELDS);
   let stdout: string;
   try {
     ({ stdout } = await run(
       "git",
-      ["-C", repoRoot, "log", "--all", "-n", "200", "-z", `--pretty=format:${pretty}`],
+      ["-C", repoRoot, "log", "--all", "-n", String(GIT_GRAPH_LIMIT), "-z", `--pretty=format:${pretty}`],
       { maxBuffer: 4 * 1024 * 1024 },
     ));
   } catch {
     // No repo yet, or no commits: the dashboard shows an empty graph.
-    return [];
+    return { commits: [], total: 0 };
   }
-  return stdout
+  const commits = stdout
     .split("\0")
     .filter((record) => record.length > 0)
     .map((record) => {
@@ -187,4 +193,17 @@ async function readGitGraph(repoRoot: string): Promise<GitCommit[]> {
         subject: subject ?? "",
       };
     });
+  return { commits, total: await readCommitTotal(repoRoot, commits.length) };
+}
+
+async function readCommitTotal(repoRoot: string, fallback: number): Promise<number> {
+  try {
+    const { stdout } = await run("git", ["-C", repoRoot, "rev-list", "--all", "--count"], {
+      maxBuffer: 1024 * 1024,
+    });
+    const total = Number.parseInt(stdout.trim(), 10);
+    return Number.isNaN(total) ? fallback : Math.max(total, fallback);
+  } catch {
+    return fallback;
+  }
 }
