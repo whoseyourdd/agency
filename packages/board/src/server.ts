@@ -3,10 +3,12 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { BoardSessions } from "./sessions.js";
 import { loadBoardState } from "./state.js";
 
 const DEFAULT_PORT = 4317;
 const DEFAULT_HOST = "127.0.0.1";
+const MAX_BODY_BYTES = 1024 * 1024;
 
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -27,6 +29,8 @@ export interface BoardServerOptions {
   stateDir?: string;
   /** Defaults to this package's `public/`. */
   staticDir?: string;
+  /** Running OpenCode server for `/api/sessions`. Defaults to `OPENCODE_URL`, then 127.0.0.1:4096. */
+  opencodeUrl?: string;
 }
 
 export interface RunningBoard {
@@ -39,10 +43,17 @@ export function createBoardServer(options: BoardServerOptions = {}): Server {
   const repoRoot = resolve(options.repoRoot ?? process.cwd());
   const stateDir = options.stateDir ?? ".agency";
   const staticDir = resolve(options.staticDir ?? fileURLToPath(new URL("../public", import.meta.url)));
+  const sessions = new BoardSessions({ baseUrl: options.opencodeUrl, directory: repoRoot });
 
   return createServer((request, response) => {
-    handle(request, response, { repoRoot, stateDir, staticDir }).catch((error: unknown) => {
-      sendJson(response, 500, { error: error instanceof Error ? error.message : "state unavailable" });
+    handle(request, response, { repoRoot, stateDir, staticDir, sessions }).catch((error: unknown) => {
+      if (response.headersSent) {
+        response.end();
+        return;
+      }
+      const status = error instanceof HttpError ? error.status : 500;
+      const message = error instanceof Error ? error.message : "request failed";
+      sendJson(response, status, { error: message });
     });
   });
 }
@@ -72,20 +83,43 @@ interface HandlerContext {
   repoRoot: string;
   stateDir: string;
   staticDir: string;
+  sessions: BoardSessions;
+}
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
 }
 
 async function handle(request: IncomingMessage, response: ServerResponse, context: HandlerContext): Promise<void> {
   const method = request.method ?? "GET";
-  if (method !== "GET" && method !== "HEAD") {
-    response.writeHead(405, { allow: "GET, HEAD" });
-    response.end();
-    return;
-  }
   const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
 
   if (pathname === "/api/state") {
+    if (method !== "GET" && method !== "HEAD") {
+      methodNotAllowed(response, "GET, HEAD");
+      return;
+    }
     const state = await loadBoardState({ repoRoot: context.repoRoot, stateDir: context.stateDir });
     sendJson(response, 200, state, method === "HEAD");
+    return;
+  }
+
+  if (pathname === "/api/sessions") {
+    await handleSessions(request, response, method, context.sessions);
+    return;
+  }
+  if (pathname === "/api/sessions/events") {
+    await handleSessionEvents(response, method, context.sessions);
+    return;
+  }
+  const prompt = /^\/api\/sessions\/([^/]+)\/prompt$/.exec(pathname);
+  if (prompt) {
+    await handleSessionPrompt(request, response, method, context.sessions, prompt[1]);
     return;
   }
   if (pathname.startsWith("/api/")) {
@@ -93,6 +127,10 @@ async function handle(request: IncomingMessage, response: ServerResponse, contex
     return;
   }
 
+  if (method !== "GET" && method !== "HEAD") {
+    methodNotAllowed(response, "GET, HEAD");
+    return;
+  }
   const file = await readStatic(context.staticDir, pathname);
   if (!file) {
     response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
@@ -101,6 +139,119 @@ async function handle(request: IncomingMessage, response: ServerResponse, contex
   }
   response.writeHead(200, { "content-type": file.type });
   response.end(method === "HEAD" ? undefined : file.body);
+}
+
+async function handleSessions(
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+  sessions: BoardSessions,
+): Promise<void> {
+  if (method === "GET" || method === "HEAD") {
+    sendJson(response, 200, await sessions.list(), method === "HEAD");
+    return;
+  }
+  if (method === "POST") {
+    const body = await readJsonBody(request);
+    const title = isRecord(body) ? body.title : undefined;
+    if (title !== undefined && typeof title !== "string") {
+      throw new HttpError(400, "title must be a string");
+    }
+    sendJson(response, 201, await sessions.create(title));
+    return;
+  }
+  methodNotAllowed(response, "GET, HEAD, POST");
+}
+
+async function handleSessionPrompt(
+  request: IncomingMessage,
+  response: ServerResponse,
+  method: string,
+  sessions: BoardSessions,
+  encodedSessionID: string,
+): Promise<void> {
+  if (method !== "POST") {
+    methodNotAllowed(response, "POST");
+    return;
+  }
+  const sessionID = decodePathSegment(encodedSessionID);
+  const body = await readJsonBody(request);
+  const text = isRecord(body) ? body.text : undefined;
+  if (typeof text !== "string" || text.trim() === "") {
+    throw new HttpError(400, "text is required");
+  }
+  await sessions.prompt(sessionID, text);
+  response.writeHead(202);
+  response.end();
+}
+
+async function handleSessionEvents(
+  response: ServerResponse,
+  method: string,
+  sessions: BoardSessions,
+): Promise<void> {
+  if (method !== "GET" && method !== "HEAD") {
+    methodNotAllowed(response, "GET, HEAD");
+    return;
+  }
+  if (method === "HEAD") {
+    response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" });
+    response.end();
+    return;
+  }
+
+  const abort = new AbortController();
+  response.on("close", () => abort.abort());
+  response.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-store",
+    connection: "keep-alive",
+  });
+  try {
+    for await (const event of sessions.events(abort.signal)) {
+      response.write(`data: ${JSON.stringify(event)}\n\n`);
+    }
+  } catch (error) {
+    if (!abort.signal.aborted) throw error;
+  } finally {
+    response.end();
+  }
+}
+
+function methodNotAllowed(response: ServerResponse, allow: string): void {
+  response.writeHead(405, { allow });
+  response.end();
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function decodePathSegment(segment: string): string {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    throw new HttpError(400, "invalid session id");
+  }
+  if (decoded === "" || decoded.includes("/")) throw new HttpError(400, "invalid session id");
+  return decoded;
+}
+
+async function readJsonBody(request: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) throw new HttpError(413, "request body too large");
+    chunks.push(chunk as Buffer);
+  }
+  if (size === 0) return {};
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new HttpError(400, "invalid json");
+  }
 }
 
 async function readStatic(staticDir: string, pathname: string): Promise<{ body: Buffer; type: string } | null> {
