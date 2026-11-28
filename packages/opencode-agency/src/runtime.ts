@@ -127,11 +127,11 @@ export interface PumpResult {
 
 export class AgencyRuntime {
   readonly options: ResolvedAgencyOptions;
-  readonly slots: TeamSlot[];
+  slots: TeamSlot[];
   readonly store: TicketStore;
   readonly board: Board;
-  readonly scheduler: Scheduler;
-  readonly slotsRuntime: SlotRuntime;
+  scheduler: Scheduler;
+  slotsRuntime: SlotRuntime;
   readonly rosterFile: string;
   readonly repoRoot: string;
   paused = false;
@@ -164,6 +164,65 @@ export class AgencyRuntime {
   }
 
   private preFlightFn?: (dir: string, integrationBranch: string) => Promise<PreFlightResult>;
+
+  /** One in-flight queue: dispatch and reload never interleave. */
+  private queue: Promise<unknown> = Promise.resolve();
+  private dispatching = false;
+  private reloadWaiting = 0;
+
+  /** Chain a task behind every other queued task; rejections do not break the chain. */
+  private enqueue<T>(task: () => T | Promise<T>): Promise<T> {
+    const run = this.queue.then(() => task());
+    this.queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  /** Mark the queue busy for synchronous callers (stage) that cannot await. */
+  private async runDispatch<T>(task: () => Promise<T>): Promise<T> {
+    this.dispatching = true;
+    try {
+      return await task();
+    } finally {
+      this.dispatching = false;
+    }
+  }
+
+  /** Reload persisted state (roster.yaml + tickets.yaml) so external edits and
+   *  hires/fires take effect on the next stage/promote without a session restart.
+   *  Quiesce: skipped while any attempt is open — never re-slot or re-load an
+   *  in-flight run (§5.1). Reconciliation still diffs branches on restart. */
+  private reloadPersistedLocked(): void {
+    if (this.store.openAttempts().length > 0) return;
+    const persisted = loadRoster(this.rosterFile);
+    const rosterChanged = !!persisted && JSON.stringify(persisted) !== JSON.stringify(this.slots);
+    if (rosterChanged) this.slots = persisted.slice(0, this.options.maxMembers);
+    this.store.load(); // scheduler holds this same store instance, mutated in place
+    if (!rosterChanged) return;
+    this.scheduler = new Scheduler(this.store, this.slots, { guards: this.options.guards });
+    this.slotsRuntime = new SlotRuntime(this.sessionHost, this.slots, (text) => void this.mirror(text));
+    this.slotsRuntime.setParentSession(this.controlSessionID);
+  }
+
+  /** Queued reload: waits for any in-flight pump/promote, and blocks later pumps. */
+  private reloadPersisted(): Promise<void> {
+    this.reloadWaiting += 1;
+    return this.enqueue(() => {
+      try {
+        this.reloadPersistedLocked();
+      } finally {
+        this.reloadWaiting -= 1;
+      }
+    });
+  }
+
+  /** Sync reload for stage(): skip while dispatch or a queued reload is running. */
+  private reloadIfIdle(): void {
+    if (this.dispatching || this.reloadWaiting > 0) return;
+    this.reloadPersistedLocked();
+  }
 
   /** Remember the PM session so executor activity is mirrored into it. */
   noteControlSession(sessionID: string | undefined): void {
@@ -199,6 +258,7 @@ export class AgencyRuntime {
 
   /** Stage a PM-drafted graph as pending: nothing is spawned until promote(). */
   stage(tickets: NewTicket[]): Ticket[] {
+    this.reloadIfIdle();
     if (!Array.isArray(tickets) || tickets.length === 0) {
       throw new AgencyError("tickets_plan needs at least one ticket");
     }
@@ -212,22 +272,31 @@ export class AgencyRuntime {
    *  Refuses while preflight has unresolved blockers — the PM must ask the
    *  user (blocking) first; nothing spawns into an unvalidated workspace. */
   async promote(): Promise<PumpResult> {
-    const result = await (this.preFlightFn ?? runPreFlight)(
-      this.repoRoot,
-      this.options.integrationBranch,
+    await this.reloadPersisted();
+    return this.enqueue(() =>
+      this.runDispatch(async () => {
+        const result = await (this.preFlightFn ?? runPreFlight)(
+          this.repoRoot,
+          this.options.integrationBranch,
+        );
+        if (result.blockers.length > 0) {
+          throw new AgencyError(
+            `preflight blocked — ask the user to resolve each item, then call tickets_plan with approved:true again:\n` +
+              result.blockers.map((b) => `- ${b}`).join("\n"),
+          );
+        }
+        this.scheduler.promote();
+        return this.pumpLocked();
+      }),
     );
-    if (result.blockers.length > 0) {
-      throw new AgencyError(
-        `preflight blocked — ask the user to resolve each item, then call tickets_plan with approved:true again:\n` +
-          result.blockers.map((b) => `- ${b}`).join("\n"),
-      );
-    }
-    this.scheduler.promote();
-    return this.pump();
   }
 
   /** Dispatch ready tickets without polling: called after any claim/report/merge/event. */
-  async pump(): Promise<PumpResult> {
+  pump(): Promise<PumpResult> {
+    return this.enqueue(() => this.runDispatch(() => this.pumpLocked()));
+  }
+
+  private async pumpLocked(): Promise<PumpResult> {
     const claimed: string[] = [];
     const errors: string[] = [];
     if (this.paused || this.stopped) return { claimed, errors };
