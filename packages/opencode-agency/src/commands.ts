@@ -2,12 +2,12 @@ import { execFile } from "node:child_process";
 import type { AgencyContext } from "./host.js";
 import type { AgencyRuntime } from "./runtime.js";
 
-function gitGraph(): Promise<string> {
+function gitGraph(repoRoot: string): Promise<string> {
   return new Promise((resolve) => {
     execFile(
       "git",
       ["log", "--graph", "--oneline", "--all", "--decorate", "-n", "40"],
-      { cwd: process.cwd() },
+      { cwd: repoRoot },
       (error, stdout) => resolve(error ? "(git log unavailable)" : stdout.trim() || "(no commits)"),
     );
   });
@@ -162,7 +162,7 @@ ${BLOCKING_RULE}
       name: "agency-status",
       description: "Print the board summary plus the git graph.",
       execute: async ({ sessionID }) => {
-        const graph = await gitGraph();
+        const graph = await gitGraph(runtime.repoRoot);
         await ctx.session.prompt({
           sessionID,
           text: `Agency status.
