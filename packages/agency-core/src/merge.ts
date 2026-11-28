@@ -5,14 +5,14 @@ import {
   branchExists,
   checkout,
   diffNames,
-  merge,
+  git,
   resetHard,
   revParse,
 } from "./git.js";
 import { DEFAULT_GUARDS } from "./guards.js";
 import { LockHeldError, StateLock } from "./lock.js";
 import type { TicketStore } from "./store.js";
-import { AgencyError, type Ticket } from "./types.js";
+import { AgencyError, TICKET_ID_PATTERN, type Ticket } from "./types.js";
 import { removeTicketWorktree } from "./worktrees.js";
 
 export interface MergeOptions {
@@ -76,6 +76,21 @@ function block(store: TicketStore, ticketId: string, finding: string): Ticket {
   return store.transition(ticketId, "blocked", { note: finding });
 }
 
+/** Subject for the single commit a ticket squash-merge lands on integration. */
+export function ticketSquashMessage(ticket: Ticket): string {
+  if (!TICKET_ID_PATTERN.test(ticket.id)) {
+    throw new AgencyError(`invalid ticket id ${ticket.id}`);
+  }
+  const id = ticket.id.replace(/^\//, "");
+  const prefix = id.slice(0, id.indexOf("-"));
+  return `${prefix}: ${ticket.title} (${id})`;
+}
+
+/** Subject for the once-per-sprint squash of integration into main. */
+export function squashSprintMessage(n: number, summary: string, count: number): string {
+  return `feat: sprint ${n} — ${summary} (${count} tickets)`;
+}
+
 /** In-process merge queue; the StateLock below still guards against other processes. */
 let mergeQueue: Promise<unknown> = Promise.resolve();
 
@@ -89,11 +104,11 @@ function serializedMerge<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Merge the ticket branch into integration and run the ticket criteria plus the
- * full integration suite on the merged tree (§4.3). Any failure is reverted
- * atomically and the ticket returns blocked with the failure detail. Merges
- * queue in-process and then hold their own lock, so two drivers never rewrite
- * the integration tree at once and concurrent merges both land.
+ * Squash the ticket branch onto integration as one commit and run the ticket
+ * criteria plus the full integration suite on the staged tree (§4.3). Any
+ * failure is reverted atomically and the ticket returns blocked with the failure
+ * detail. Merges queue in-process and then hold their own lock, so two drivers
+ * never rewrite the integration tree at once and concurrent merges both land.
  */
 export function mergeTicket(
   store: TicketStore,
@@ -163,6 +178,7 @@ async function mergeLocked(
     };
   }
 
+  const message = ticketSquashMessage(ticket);
   const preMerge = await revParse(options.repo, integration);
   try {
     await checkout(options.repo, integration);
@@ -171,10 +187,12 @@ async function mergeLocked(
     return { ok: false, ticket: block(store, ticketId, finding), finding };
   }
 
-  const merged = await merge(options.repo, branch);
-  if (merged.code !== 0) {
+  // Squash leaves the branch diff staged, so the gate sees the same tree the
+  // old --no-ff merge produced while integration gains no merge bubble.
+  const squashed = await git(["merge", "--squash", branch], options.repo);
+  if (squashed.code !== 0) {
     await revert(options.repo, preMerge);
-    const detail = (merged.stderr || merged.stdout).trim().slice(0, 1500);
+    const detail = (squashed.stderr || squashed.stdout).trim().slice(0, 1500);
     const finding = `merge conflict merging ${branch}: ${detail}`;
     return { ok: false, ticket: block(store, ticketId, finding), finding };
   }
@@ -194,6 +212,17 @@ async function mergeLocked(
   if (!suite.ok) {
     await revert(options.repo, preMerge);
     return gateFailure(store, ticketId, suite, "integration suite");
+  }
+
+  const committed = await git(
+    ["commit", "--no-verify", "--allow-empty", "-m", message],
+    options.repo,
+  );
+  if (committed.code !== 0) {
+    await revert(options.repo, preMerge);
+    const detail = (committed.stderr || committed.stdout).trim().slice(0, 1500);
+    const finding = `squash commit failed: ${detail}`;
+    return { ok: false, ticket: block(store, ticketId, finding), finding };
   }
 
   const commit = await revParse(options.repo, "HEAD");
