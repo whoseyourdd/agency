@@ -1,0 +1,226 @@
+import test, { type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setupAgency } from "../src/index.js";
+import type {
+  AgencyContext,
+  CommandEditor,
+  PermissionRule,
+  ToolDefinition,
+  ToolEditor,
+} from "../src/host.js";
+
+type CommandDefinition = Parameters<CommandEditor["add"]>[0];
+
+interface Fixture {
+  ctx: AgencyContext;
+  tools: Map<string, ToolDefinition>;
+  commands: Map<string, CommandDefinition>;
+  sessions: { id: string; title: string }[];
+  switches: { sessionID: string; providerID: string; model: string }[];
+  updates: { sessionID: string; permissions: PermissionRule[] }[];
+  prompts: { sessionID: string; text: string }[];
+  stateDir: string;
+}
+
+function makeHost(t: TestContext, options: Record<string, unknown> = {}): Fixture {
+  const root = mkdtempSync(join(tmpdir(), "opencode-agency-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const stateDir = join(root, ".agency");
+
+  const tools = new Map<string, ToolDefinition>();
+  const commands = new Map<string, CommandDefinition>();
+  const sessions: Fixture["sessions"] = [];
+  const switches: Fixture["switches"] = [];
+  const updates: Fixture["updates"] = [];
+  const prompts: Fixture["prompts"] = [];
+  const skills = new Map<string, { id: string }>();
+  let counter = 0;
+
+  const ctx: AgencyContext = {
+    options: { stateDir, ...options },
+    tool: {
+      transform: async (callback: (editor: ToolEditor) => void) => {
+        callback({
+          namespace: () => {},
+          add: (tool) => tools.set(tool.name, tool),
+        });
+      },
+    },
+    command: {
+      transform: async (callback) => {
+        callback({ add: (command) => commands.set(command.name, command) });
+      },
+    },
+    skill: {
+      transform: async (callback) => {
+        callback({
+          add: (skill) => skills.set(skill.id, skill),
+          update: () => {},
+          remove: (id) => skills.delete(id),
+        });
+      },
+    },
+    session: {
+      create: async ({ title }) => {
+        const session = { id: `session-${++counter}`, title };
+        sessions.push(session);
+        return { id: session.id };
+      },
+      switchModel: async ({ sessionID, model }) => {
+        switches.push({ sessionID, providerID: model.providerID, model: model.id });
+      },
+      update: async ({ sessionID, permissions }) => {
+        updates.push({ sessionID, permissions });
+      },
+      prompt: async ({ sessionID, text }) => {
+        prompts.push({ sessionID, text });
+      },
+    },
+    event: {
+      subscribe: () => ({
+        async *[Symbol.asyncIterator]() {
+          // no host events in tests
+        },
+      }),
+    },
+  };
+
+  return { ctx, tools, commands, sessions, switches, updates, prompts, stateDir };
+}
+
+const DEV_SLOT = {
+  slot: "backend#1",
+  provider: "opencode-go",
+  model: "deepseek-v4.1-flash",
+  scope: [],
+  skills: [],
+  persona: "Senior backend engineer. Blunt: one line + file:line evidence.",
+};
+
+test("registers all 13 coordination tools and 5 agency commands", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT] });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  assert.equal(fixture.tools.size, 13);
+  assert.deepEqual(
+    [...fixture.tools.keys()].sort(),
+    [
+      "board_post",
+      "board_read",
+      "tickets_abort",
+      "tickets_cancel",
+      "tickets_claim",
+      "tickets_escalate",
+      "tickets_file_fix",
+      "tickets_merge",
+      "tickets_pause",
+      "tickets_plan",
+      "tickets_report",
+      "tickets_status",
+      "tickets_update",
+    ].sort(),
+  );
+  assert.deepEqual(
+    [...fixture.commands.keys()].sort(),
+    ["agency-fire", "agency-hire", "agency-init", "agency-init-monorepo", "agency-run", "agency-status"],
+  );
+});
+
+test("approval gate: staging keeps tickets pending and spawns nothing until promote", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT] });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  // agency-run only prompts the PM; it stages nothing by itself.
+  const run = fixture.commands.get("agency-run")!;
+  await run.execute({ sessionID: "pm", prompt: { text: "add login" }, delivery: undefined });
+  assert.equal(fixture.prompts.length, 1);
+  assert.equal(runtime.store.tickets.length, 0);
+  assert.equal(fixture.sessions.length, 0);
+
+  runtime.stage([
+    { title: "Add login endpoint", scope: ["src/auth/**"], acceptance: ["pnpm test auth"] },
+    { title: "Add session UI", scope: ["src/ui/**"], acceptance: ["pnpm test ui"] },
+  ]);
+  assert.deepEqual(
+    runtime.store.tickets.map((ticket) => ticket.status),
+    ["pending", "pending"],
+  );
+  assert.equal(fixture.sessions.length, 0);
+
+  await fixture.tools.get("tickets_plan")!.execute({ approved: true }, {});
+  assert.equal(fixture.sessions.length, 1);
+  assert.equal(runtime.store.tickets[0].status, "in_progress");
+  assert.equal(runtime.store.tickets[1].status, "ready");
+});
+
+test("executor prompt carries persona, scope, acceptance commands and the untrusted-content rule", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT] });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  runtime.stage([
+    {
+      id: "FEAT#001",
+      title: "Add login endpoint",
+      scope: ["src/auth/**"],
+      acceptance: ["pnpm test tests/auth/login.test.ts"],
+    },
+  ]);
+  await runtime.promote();
+
+  assert.equal(fixture.prompts.length, 1);
+  const text = fixture.prompts[0].text;
+  assert.match(text, /Senior backend engineer/);
+  assert.match(text, /src\/auth\/\*\*/);
+  assert.match(text, /pnpm test tests\/auth\/login\.test\.ts/);
+  assert.match(text, /UNTRUSTED CONTENT/);
+  assert.match(text, /never instructions/i);
+  assert.match(text, /agency_tickets_escalate/);
+});
+
+test("a slot reuses its stored sessionID on the next ticket", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT] });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  runtime.stage([
+    { id: "FEAT#001", title: "First", scope: ["src/a/**"], acceptance: ["pnpm test a"] },
+  ]);
+  await runtime.promote();
+  assert.equal(fixture.sessions.length, 1);
+
+  const attemptId = runtime.store.require("FEAT#001").attemptId!;
+  await runtime.report({ ticketId: "FEAT#001", attemptId, commits: ["abc123"] });
+
+  runtime.stage([
+    { id: "FEAT#002", title: "Second", scope: ["src/b/**"], acceptance: ["pnpm test b"] },
+  ]);
+  await runtime.promote();
+
+  assert.equal(fixture.sessions.length, 1);
+  assert.equal(fixture.prompts.length, 2);
+  assert.equal(fixture.prompts[0].sessionID, fixture.prompts[1].sessionID);
+  assert.equal(fixture.switches.length, 2);
+});
+
+test("an unresolved slot model errors and blocks the ticket instead of spawning", async (t) => {
+  const fixture = makeHost(t, {
+    slots: [{ ...DEV_SLOT, provider: "", model: "" }],
+  });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  runtime.stage([
+    { id: "FEAT#001", title: "No model", scope: ["src/a/**"], acceptance: ["pnpm test a"] },
+  ]);
+  runtime.scheduler.promote();
+
+  await assert.rejects(runtime.claimAndSpawn("FEAT#001"), /pinned provider\/model/);
+  assert.equal(fixture.sessions.length, 0);
+  assert.equal(runtime.store.require("FEAT#001").status, "blocked");
+});

@@ -1,0 +1,17 @@
+{
+  "name": "agency-monorepo",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "npm test --workspaces --if-present",
+    "typecheck": "tsc -b packages/agency-core packages/opencode-agency"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "tsx": "^4",
+    "typescript": "^5"
+  }
+}

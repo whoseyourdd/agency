@@ -1,0 +1,177 @@
+import { runAcceptance, type AcceptanceResult } from "./acceptance.js";
+import {
+  abortMerge,
+  branchExists,
+  checkout,
+  diffNames,
+  merge,
+  resetHard,
+  revParse,
+} from "./git.js";
+import { DEFAULT_GUARDS } from "./guards.js";
+import type { TicketStore } from "./store.js";
+import { AgencyError, type Ticket } from "./types.js";
+
+export interface MergeOptions {
+  repo: string;
+  integrationBranch?: string;
+  acceptanceCmdTimeoutSec: number;
+  /** Full integration suite commands; defaults to the guards config. */
+  integrationTests?: string[];
+}
+
+export interface MergeFailure {
+  command: string;
+  code: number | null;
+  timedOut: boolean;
+  output: string;
+}
+
+export interface MergeResult {
+  ok: boolean;
+  ticket: Ticket;
+  commit?: string;
+  finding?: string;
+  failure?: MergeFailure;
+  scopeViolations?: string[];
+}
+
+function escapeChar(char: string): string {
+  return /[|\\{}()[\]^$+*?.]/.test(char) ? `\\${char}` : char;
+}
+
+/** Minimal glob matcher for scope audit: `**`, `*`, `?` (§8.3). */
+export function matchesScope(file: string, glob: string): boolean {
+  const pattern = glob.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+  let regex = "";
+  for (let index = 0; index < pattern.length; index++) {
+    const char = pattern[index];
+    if (char === "*") {
+      if (pattern[index + 1] === "*") {
+        index++;
+        if (pattern[index + 1] === "/") {
+          index++;
+          regex += "(?:.*/)?";
+        } else {
+          regex += ".*";
+        }
+      } else {
+        regex += "[^/]*";
+      }
+    } else if (char === "?") {
+      regex += "[^/]";
+    } else {
+      regex += escapeChar(char);
+    }
+  }
+  return new RegExp(`^${regex}$`).test(file);
+}
+
+function block(store: TicketStore, ticketId: string, finding: string): Ticket {
+  return store.transition(ticketId, "blocked", { note: finding });
+}
+
+/**
+ * Merge the ticket branch into integration and run the ticket criteria plus the
+ * full integration suite on the merged tree (§4.3). Any failure is reverted
+ * atomically and the ticket returns blocked with the failure detail.
+ */
+export async function mergeTicket(
+  store: TicketStore,
+  ticketId: string,
+  options: MergeOptions,
+): Promise<MergeResult> {
+  const ticket = store.require(ticketId);
+  if (ticket.status !== "review") {
+    throw new AgencyError(`${ticketId} is ${ticket.status}, not review`);
+  }
+  const integration = options.integrationBranch ?? "integration";
+  const branch = ticket.branch;
+
+  if (!(await branchExists(options.repo, branch))) {
+    const finding = `merge refused: branch ${branch} is missing`;
+    return { ok: false, ticket: block(store, ticketId, finding), finding };
+  }
+
+  const changed = await diffNames(options.repo, integration, branch);
+  const violations = changed.filter(
+    (file) => !ticket.scope.some((glob) => matchesScope(file, glob)),
+  );
+  if (violations.length > 0) {
+    const finding = `scope audit failed; out-of-scope: ${violations.join(", ")}`;
+    return {
+      ok: false,
+      ticket: block(store, ticketId, finding),
+      finding,
+      scopeViolations: violations,
+    };
+  }
+
+  const preMerge = await revParse(options.repo, integration);
+  try {
+    await checkout(options.repo, integration);
+  } catch (error) {
+    const finding = `merge refused: cannot check out ${integration}: ${(error as Error).message}`;
+    return { ok: false, ticket: block(store, ticketId, finding), finding };
+  }
+
+  const merged = await merge(options.repo, branch);
+  if (merged.code !== 0) {
+    await revert(options.repo, preMerge);
+    const detail = (merged.stderr || merged.stdout).trim().slice(0, 1500);
+    const finding = `merge conflict merging ${branch}: ${detail}`;
+    return { ok: false, ticket: block(store, ticketId, finding), finding };
+  }
+
+  const acceptance = await runAcceptance(ticket.acceptance, options.repo, {
+    timeoutSec: options.acceptanceCmdTimeoutSec,
+  });
+  if (!acceptance.ok) {
+    await revert(options.repo, preMerge);
+    return gateFailure(store, ticketId, acceptance, "ticket acceptance");
+  }
+
+  const integrationTests = options.integrationTests ?? DEFAULT_GUARDS.integrationTestCommands;
+  const suite = await runAcceptance(integrationTests, options.repo, {
+    timeoutSec: options.acceptanceCmdTimeoutSec,
+  });
+  if (!suite.ok) {
+    await revert(options.repo, preMerge);
+    return gateFailure(store, ticketId, suite, "integration suite");
+  }
+
+  const commit = await revParse(options.repo, "HEAD");
+  return {
+    ok: true,
+    ticket: store.transition(ticketId, "done", { note: `merged ${commit}` }),
+    commit,
+  };
+}
+
+async function revert(repo: string, preMerge: string): Promise<void> {
+  await abortMerge(repo);
+  await resetHard(repo, preMerge);
+}
+
+function gateFailure(
+  store: TicketStore,
+  ticketId: string,
+  result: AcceptanceResult,
+  phase: string,
+): MergeResult {
+  const failed = result.failed;
+  const finding = `${phase} failed after merge: ${result.finding ?? "unknown failure"}`;
+  return {
+    ok: false,
+    ticket: block(store, ticketId, finding),
+    finding,
+    failure: failed
+      ? {
+          command: failed.command,
+          code: failed.code,
+          timedOut: failed.timedOut,
+          output: failed.output,
+        }
+      : undefined,
+  };
+}
