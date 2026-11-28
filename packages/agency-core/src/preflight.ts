@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
-import { basename } from "node:path";
+import { readFileSync } from "node:fs";
+import { basename, resolve } from "node:path";
 import { promisify } from "node:util";
+import { parse } from "yaml";
 
 const run = promisify(execFile);
 
@@ -14,6 +16,8 @@ export interface PreFlightResult {
   githubAccount?: string;
   /** Human decisions required before any dispatch; each names its remedy. */
   blockers: string[];
+  /** Subset of `blockers` the charter `autoInit` remedy covers (repo, commits, branch). */
+  gitBlockers: string[];
   /** Informational lines (proposed repo name, account, etc.). */
   notes: string[];
 }
@@ -62,35 +66,62 @@ export async function ghAuth(): Promise<{ loggedIn: boolean; account?: string }>
 }
 
 /**
+ * True when the workspace charter (`.agency/agency.yaml`) grants `autoInit`:
+ * the human pre-approved the git remedies. Missing/unreadable charter or an
+ * empty value means no grant (the blockers stay human questions).
+ */
+export function autoInitGranted(dir: string, stateDir = ".agency"): boolean {
+  let charter;
+  try {
+    charter = parse(readFileSync(resolve(dir, stateDir, "agency.yaml"), "utf8"));
+  } catch {
+    return false;
+  }
+  const value = (charter as Record<string, unknown> | null)?.autoInit;
+  if (value === undefined || value === null || value === false) return false;
+  if (typeof value === "string") return value.trim().length > 0;
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === "object") return Object.keys(value).length > 0;
+  return true;
+}
+
+/**
  * Validate everything an agency run needs BEFORE staging or dispatching:
  * git repo with commits, the integration branch, and a GitHub login (for the
  * publish proposal). Blockers are human decisions — the caller must ask the
- * user and wait (blocking), never resolve them silently.
+ * user and wait (blocking), never resolve them silently. The caller may run
+ * `initGitWorkspace` first when the charter grants `autoInit`.
  */
-export async function preFlight(dir: string, integrationBranch: string): Promise<PreFlightResult> {
+export async function preFlight(
+  dir: string,
+  integrationBranch: string,
+  auth: typeof ghAuth = ghAuth,
+): Promise<PreFlightResult> {
   const isRepo = await gitIsRepo(dir);
   const hasCommits = isRepo && (await gitHasCommits(dir));
   const hasIntegrationBranch = hasCommits && (await gitHasBranch(dir, integrationBranch));
-  const gh = await ghAuth();
+  const gh = await auth();
   const proposedRepoName = basename(dir);
   const blockers: string[] = [];
+  const gitBlockers: string[] = [];
   const notes: string[] = [];
 
   if (!isRepo) {
-    blockers.push(
+    gitBlockers.push(
       `workspace ${dir} is not a git repository. Ask the user to approve initializing it: ` +
         `git init -b ${integrationBranch} + an initial commit.`,
     );
   } else if (!hasCommits) {
-    blockers.push(
+    gitBlockers.push(
       "the repository has no commits yet. Ask the user to approve an initial commit " +
         `on ${integrationBranch}.`,
     );
   } else if (!hasIntegrationBranch) {
-    blockers.push(
+    gitBlockers.push(
       `branch "${integrationBranch}" does not exist. Ask the user to approve creating it from HEAD.`,
     );
   }
+  blockers.push(...gitBlockers);
 
   if (gh.loggedIn) {
     notes.push(`GitHub: logged in as ${gh.account}.`);
@@ -111,6 +142,7 @@ export async function preFlight(dir: string, integrationBranch: string): Promise
     githubLoggedIn: gh.loggedIn,
     githubAccount: gh.account,
     blockers,
+    gitBlockers,
     notes,
   };
 }

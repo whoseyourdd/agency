@@ -5,9 +5,11 @@ import {
   Board,
   Scheduler,
   TicketStore,
+  autoInitGranted,
   escalate as fileEscalation,
   gitHasCommits,
   gitIsRepo,
+  initGitWorkspace,
   loadRoster,
   mergeTicket,
   preFlight as runPreFlight,
@@ -353,12 +355,10 @@ export class AgencyRuntime {
     }
   }
 
-  /** Validate the workspace + GitHub login. Blockers are questions for the human. */
+  /** Validate the workspace + GitHub login. Blockers are questions for the human,
+   *  unless the charter grants `autoInit`: then the git remedies run once. */
   async preFlightText(): Promise<string> {
-    const result = await (this.preFlightFn ?? runPreFlight)(
-      this.repoRoot,
-      this.options.integrationBranch,
-    );
+    const result = await this.preflightWithAutoInit();
     const lines = [
       ...result.notes,
       ...result.blockers.map((b) => `BLOCKER — ${b}`),
@@ -366,6 +366,47 @@ export class AgencyRuntime {
     if (result.blockers.length > 0) lines.push("PREFLIGHT: BLOCKED");
     else lines.push("PREFLIGHT: OK");
     return lines.join("\n");
+  }
+
+  /**
+   * Run preflight; when the charter grants `autoInit` and a git blocker is the
+   * only class of failure, run the remedy once and re-check. A git blocker that
+   * survives the remedy is an error: never loop, never ask the same question
+   * again. Without a grant the result is returned untouched (human questions).
+   */
+  private async preflightWithAutoInit(): Promise<PreFlightResult> {
+    const runPreflight = this.preFlightFn ?? runPreFlight;
+    const first = await runPreflight(this.repoRoot, this.options.integrationBranch);
+    if (first.gitBlockers.length === 0 || !autoInitGranted(this.repoRoot, this.options.stateDir)) {
+      return first;
+    }
+    const notes = [
+      ...first.notes,
+      `autoInit (charter grant): ran ${
+        !first.isRepo
+          ? `git init -b ${this.options.integrationBranch}`
+          : !first.hasCommits
+            ? `an initial commit on ${this.options.integrationBranch}`
+            : `branch ${this.options.integrationBranch} from HEAD`
+      }; blocker resolved.`,
+    ];
+    try {
+      await initGitWorkspace(this.repoRoot, this.options.integrationBranch);
+    } catch (error) {
+      throw new AgencyError(
+        `autoInit remedy failed: ${(error as Error).message}. ` +
+          "The charter grants autoInit, so this is a workspace/permissions error, not a question.",
+      );
+    }
+    const second = await runPreflight(this.repoRoot, this.options.integrationBranch);
+    if (second.gitBlockers.length > 0) {
+      throw new AgencyError(
+        `autoInit remedy ran but preflight still fails:\n` +
+          second.gitBlockers.map((b) => `- ${b}`).join("\n") +
+          "\nFix the workspace (permissions, git config) before promoting again.",
+      );
+    }
+    return { ...second, notes: [...notes, ...second.notes] };
   }
 
   /** Stage a PM-drafted graph as pending: nothing is spawned until promote(). */
@@ -382,15 +423,13 @@ export class AgencyRuntime {
 
   /** Human approval: pending -> ready, then dispatch to free matching slots.
    *  Refuses while preflight has unresolved blockers — the PM must ask the
-   *  user (blocking) first; nothing spawns into an unvalidated workspace. */
+   *  user (blocking) first, unless the charter grants autoInit. Nothing spawns
+   *  into an unvalidated workspace. */
   async promote(): Promise<PumpResult> {
     await this.reloadPersisted();
     return this.enqueue(() =>
       this.runDispatch(async () => {
-        const result = await (this.preFlightFn ?? runPreFlight)(
-          this.repoRoot,
-          this.options.integrationBranch,
-        );
+        const result = await this.preflightWithAutoInit();
         if (result.blockers.length > 0) {
           throw new AgencyError(
             `preflight blocked — ask the user to resolve each item, then call tickets_plan with approved:true again:\n` +

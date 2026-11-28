@@ -1,9 +1,10 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { preFlight } from "agency-core";
 import { setupAgency } from "../src/index.js";
 import type {
   AgencyContext,
@@ -12,6 +13,13 @@ import type {
   ToolDefinition,
   ToolEditor,
 } from "../src/host.js";
+
+// The autoInit remedy commits in a fresh repo where the fixture's local git
+// identity is gone; keep the tests independent of the machine's git config.
+process.env.GIT_AUTHOR_NAME ??= "agency";
+process.env.GIT_AUTHOR_EMAIL ??= "agency@example.invalid";
+process.env.GIT_COMMITTER_NAME ??= "agency";
+process.env.GIT_COMMITTER_EMAIL ??= "agency@example.invalid";
 
 type CommandDefinition = Parameters<CommandEditor["add"]>[0];
 
@@ -62,6 +70,7 @@ function makeHost(t: TestContext, options: Record<string, unknown> = {}): Fixtur
         githubLoggedIn: true,
         githubAccount: "test",
         blockers: [],
+        gitBlockers: [],
         notes: [],
       }),
       ...options,
@@ -584,5 +593,86 @@ test("agency-init never proposes replacing an existing roster.yaml slot", async 
   assert.match(text, /worker/);
   assert.match(text, /Do not propose replacing/);
   assert.doesNotMatch(text, /- coder:/);
+});
+
+/** Real preflight with stubbed gh so the tests never depend on the host login. */
+const REAL_PREFLIGHT = (dir: string, branch: string) =>
+  preFlight(dir, branch, async () => ({ loggedIn: true, account: "test" }));
+
+const LOGGED_OUT_PREFLIGHT = (dir: string, branch: string) =>
+  preFlight(dir, branch, async () => ({ loggedIn: false }));
+
+function writeCharter(fixture: Fixture, text: string): void {
+  mkdirSync(fixture.stateDir, { recursive: true });
+  writeFileSync(join(fixture.stateDir, "agency.yaml"), text);
+}
+
+test("autoInit: charter grant runs the git remedy, then preflight passes", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT], preFlight: REAL_PREFLIGHT });
+  rmSync(join(fixture.root, ".git"), { recursive: true, force: true });
+  writeFileSync(join(fixture.root, "README.md"), "# demo\n");
+  writeCharter(fixture, "autoInit: granted\n");
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  const text = await runtime.preFlightText();
+  assert.match(text, /autoInit \(charter grant\)/);
+  assert.match(text, /PREFLIGHT: OK/);
+  assert.doesNotMatch(text, /BLOCKER/);
+  assert.match(
+    execFileSync("git", ["branch", "--list", "integration"], { cwd: fixture.root }).toString(),
+    /integration/,
+  );
+
+  runtime.stage([
+    { id: "feat-after-remedy", title: "After remedy", scope: ["README.md"], acceptance: ["true"] },
+  ]);
+  await runtime.promote();
+  assert.equal(runtime.store.require("feat-after-remedy").status, "in_progress");
+});
+
+test("autoInit: no charter grant keeps the git blocker and runs no remedy", async (t) => {
+  const fixture = makeHost(t, { preFlight: REAL_PREFLIGHT });
+  rmSync(join(fixture.root, ".git"), { recursive: true, force: true });
+  writeFileSync(join(fixture.root, "README.md"), "# demo\n");
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  const text = await runtime.preFlightText();
+  assert.match(text, /BLOCKER/);
+  assert.match(text, /not a git repository/);
+  assert.match(text, /PREFLIGHT: BLOCKED/);
+  await assert.rejects(runtime.promote(), /preflight blocked/);
+  assert.equal(existsSync(join(fixture.root, ".git")), false, "remedy must not run without a grant");
+});
+
+test("autoInit: a remedy that still fails is an error, not a blocker loop", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT], preFlight: REAL_PREFLIGHT });
+  rmSync(join(fixture.root, ".git"), { recursive: true, force: true });
+  writeFileSync(join(fixture.root, "README.md"), "# demo\n");
+  writeCharter(fixture, "autoInit: granted\n");
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  chmodSync(fixture.root, 0o555);
+  try {
+    await assert.rejects(runtime.preFlightText(), /autoInit remedy failed/);
+  } finally {
+    chmodSync(fixture.root, 0o755);
+  }
+  assert.equal(existsSync(join(fixture.root, ".git")), false);
+});
+
+test("autoInit: GitHub login stays a hard blocker even with the grant", async (t) => {
+  const fixture = makeHost(t, { preFlight: LOGGED_OUT_PREFLIGHT });
+  writeCharter(fixture, "autoInit: granted\n");
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  const text = await runtime.preFlightText();
+  assert.match(text, /GitHub: not logged in/);
+  assert.match(text, /PREFLIGHT: BLOCKED/);
+  assert.doesNotMatch(text, /autoInit \(charter grant\)/);
+  await assert.rejects(runtime.promote(), /preflight blocked/);
 });
 

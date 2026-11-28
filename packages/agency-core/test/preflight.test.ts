@@ -6,6 +6,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import test from "node:test";
 import {
+  autoInitGranted,
   gitHasBranch,
   gitHasCommits,
   gitIsRepo,
@@ -78,4 +79,35 @@ test("parseGhAuthStatus: reads account from gh output, empty text means not logg
   assert.equal(ok.account, "whoseyourdd");
   assert.equal(parseGhAuthStatus("error: not logged in").loggedIn, false);
   assert.equal(parseGhAuthStatus("").loggedIn, false);
+});
+
+test("autoInitGranted: non-empty charter value grants, missing/empty value does not", () => {
+  const dir = tmp();
+  assert.equal(autoInitGranted(dir), false, "no charter");
+  mkdirSync(join(dir, ".agency"));
+  const charter = join(dir, ".agency", "agency.yaml");
+  writeFileSync(charter, "name: demo\n");
+  assert.equal(autoInitGranted(dir), false, "key absent");
+  writeFileSync(charter, "autoInit:\n");
+  assert.equal(autoInitGranted(dir), false, "empty value");
+  writeFileSync(charter, "autoInit: >-\n  Granted once by the human.\n");
+  assert.equal(autoInitGranted(dir), true, "folded text");
+  writeFileSync(charter, "autoInit:\n  git: granted\n");
+  assert.equal(autoInitGranted(dir), true, "mapping value");
+});
+
+test("preflight: git blockers are listed apart from the GitHub login blocker", async () => {
+  const dir = tmp();
+  const anonymous = async () => ({ loggedIn: false });
+  const result = await preFlight(dir, "integration", anonymous);
+  assert.equal(result.gitBlockers.length, 1);
+  assert.ok(result.gitBlockers[0].includes("not a git repository"));
+  assert.ok(result.blockers.some((b) => b.startsWith("GitHub: not logged in")));
+  assert.ok(!result.gitBlockers.some((b) => b.startsWith("GitHub:")));
+
+  writeFileSync(join(dir, "readme.md"), "# demo");
+  await initGitWorkspace(dir, "integration");
+  const after = await preFlight(dir, "integration", anonymous);
+  assert.deepEqual(after.gitBlockers, []);
+  assert.ok(after.blockers.some((b) => b.startsWith("GitHub: not logged in")));
 });
