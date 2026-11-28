@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { runAcceptance, type AcceptanceResult } from "./acceptance.js";
 import {
   abortMerge,
@@ -9,8 +10,10 @@ import {
   revParse,
 } from "./git.js";
 import { DEFAULT_GUARDS } from "./guards.js";
+import { LockHeldError, StateLock } from "./lock.js";
 import type { TicketStore } from "./store.js";
 import { AgencyError, type Ticket } from "./types.js";
+import { removeTicketWorktree } from "./worktrees.js";
 
 export interface MergeOptions {
   repo: string;
@@ -18,6 +21,8 @@ export interface MergeOptions {
   acceptanceCmdTimeoutSec: number;
   /** Full integration suite commands; defaults to the guards config. */
   integrationTests?: string[];
+  /** Defaults to `<stateDir>/worktrees`; must match the dispatch path. */
+  worktreesDir?: string;
 }
 
 export interface MergeFailure {
@@ -71,12 +76,34 @@ function block(store: TicketStore, ticketId: string, finding: string): Ticket {
   return store.transition(ticketId, "blocked", { note: finding });
 }
 
+/** In-process merge queue; the StateLock below still guards against other processes. */
+let mergeQueue: Promise<unknown> = Promise.resolve();
+
+function serializedMerge<T>(task: () => Promise<T>): Promise<T> {
+  const run = mergeQueue.then(task, task);
+  mergeQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 /**
  * Merge the ticket branch into integration and run the ticket criteria plus the
  * full integration suite on the merged tree (§4.3). Any failure is reverted
- * atomically and the ticket returns blocked with the failure detail.
+ * atomically and the ticket returns blocked with the failure detail. Merges
+ * queue in-process and then hold their own lock, so two drivers never rewrite
+ * the integration tree at once and concurrent merges both land.
  */
-export async function mergeTicket(
+export function mergeTicket(
+  store: TicketStore,
+  ticketId: string,
+  options: MergeOptions,
+): Promise<MergeResult> {
+  return serializedMerge(() => mergeTicketLocked(store, ticketId, options));
+}
+
+async function mergeTicketLocked(
   store: TicketStore,
   ticketId: string,
   options: MergeOptions,
@@ -85,6 +112,35 @@ export async function mergeTicket(
   if (ticket.status !== "review") {
     throw new AgencyError(`${ticketId} is ${ticket.status}, not review`);
   }
+
+  const lock = new StateLock(join(store.stateDir, "merge.lock"));
+  try {
+    lock.acquire();
+  } catch (error) {
+    if (!(error instanceof LockHeldError)) throw error;
+    const finding = `merge refused: ${error.message}`;
+    return { ok: false, ticket: block(store, ticketId, finding), finding };
+  }
+
+  // A merge owns the working tree for the whole gate, so keep the heartbeat
+  // live; a crash still leaves a lock that goes stale after staleAfterSec.
+  // This is a separate file from state.lock so ticket writes stay available.
+  const beat = setInterval(() => lock.heartbeat(), Math.max(1_000, (lock.staleAfterSec * 1_000) / 3));
+  beat.unref();
+  try {
+    return await mergeLocked(store, ticket, options);
+  } finally {
+    clearInterval(beat);
+    lock.release();
+  }
+}
+
+async function mergeLocked(
+  store: TicketStore,
+  ticket: Ticket,
+  options: MergeOptions,
+): Promise<MergeResult> {
+  const ticketId = ticket.id;
   const integration = options.integrationBranch ?? "integration";
   const branch = ticket.branch;
 
@@ -141,6 +197,11 @@ export async function mergeTicket(
   }
 
   const commit = await revParse(options.repo, "HEAD");
+  await removeTicketWorktree(store, ticketId, {
+    repo: options.repo,
+    worktreesDir: options.worktreesDir,
+    integrationBranch: integration,
+  });
   return {
     ok: true,
     ticket: store.transition(ticketId, "done", { note: `merged ${commit}` }),

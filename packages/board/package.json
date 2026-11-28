@@ -1,0 +1,21 @@
+{
+  "name": "agency-board",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/server.ts",
+    "./state": "./src/state.ts"
+  },
+  "bin": {
+    "agency-board": "./src/main.ts"
+  },
+  "scripts": {
+    "board": "tsx src/main.ts",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@opencode-ai/sdk": "^1.19.6",
+    "agency-core": "*"
+  }
+}

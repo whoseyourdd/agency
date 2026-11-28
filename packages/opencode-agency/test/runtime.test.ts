@@ -1,6 +1,7 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setupAgency } from "../src/index.js";
@@ -22,12 +23,18 @@ interface Fixture {
   switches: { sessionID: string; providerID: string; model: string }[];
   updates: { sessionID: string; permissions: PermissionRule[] }[];
   prompts: { sessionID: string; text: string }[];
+  synthetics: string[];
   stateDir: string;
 }
 
 function makeHost(t: TestContext, options: Record<string, unknown> = {}): Fixture {
   const root = mkdtempSync(join(tmpdir(), "opencode-agency-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  // Dispatch creates a real per-ticket worktree, so the workspace must be a repo.
+  execFileSync("git", ["init", "-q", "-b", "integration"], { cwd: root });
+  execFileSync("git", ["config", "user.email", "agency@example.invalid"], { cwd: root });
+  execFileSync("git", ["config", "user.name", "agency"], { cwd: root });
+  execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "init"], { cwd: root });
   const stateDir = join(root, ".agency");
 
   const tools = new Map<string, ToolDefinition>();
@@ -36,6 +43,7 @@ function makeHost(t: TestContext, options: Record<string, unknown> = {}): Fixtur
   const switches: Fixture["switches"] = [];
   const updates: Fixture["updates"] = [];
   const prompts: Fixture["prompts"] = [];
+  const synthetics: Fixture["synthetics"] = [];
   const skills = new Map<string, { id: string }>();
   let counter = 0;
 
@@ -93,6 +101,9 @@ function makeHost(t: TestContext, options: Record<string, unknown> = {}): Fixtur
       prompt: async ({ sessionID, text }) => {
         prompts.push({ sessionID, text });
       },
+      synthetic: async ({ text }) => {
+        synthetics.push(text);
+      },
     },
     event: {
       subscribe: () => ({
@@ -103,8 +114,40 @@ function makeHost(t: TestContext, options: Record<string, unknown> = {}): Fixtur
     },
   };
 
-  return { ctx, tools, commands, sessions, switches, updates, prompts, stateDir };
+  return { ctx, tools, commands, sessions, switches, updates, prompts, synthetics, stateDir };
 }
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
+const EXTERNAL_ROSTER = [
+  "version: 1",
+  "slots:",
+  "  - slot: worker",
+  "    provider: opencode-go",
+  "    model: deepseek-v4.1-flash",
+  "    scope: []",
+  "    skills: []",
+  "    persona: External worker persona.",
+].join("\n");
+
+const EXTERNAL_READY_TICKET = [
+  "version: 1",
+  "tickets:",
+  "  - id: feat-reloaded",
+  "    title: Reloaded ticket",
+  "    status: ready",
+  "    deps: []",
+  "    scope: []",
+  "    acceptance: []",
+  "    branch: tickets/feat-reloaded",
+  "    commits: []",
+  "    notes: []",
+  "attempts: []",
+].join("\n");
 
 const DEV_SLOT = {
   slot: "backend#1",
@@ -174,6 +217,21 @@ test("approval gate: staging keeps tickets pending and spawns nothing until prom
   assert.equal(runtime.store.tickets[1].status, "ready");
 });
 
+test("agency-run dispatches by session; tickets_claim is documented as the manual fallback", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT] });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  const run = fixture.commands.get("agency-run")!;
+  await run.execute({ sessionID: "pm", prompt: { text: "add login" }, delivery: undefined });
+
+  const text = fixture.prompts[0].text;
+  assert.doesNotMatch(text, /launch your subagent tool/);
+  assert.match(text, /server auto-dispatches/);
+  assert.match(text, /headless\/manual fallback/i);
+  assert.match(text, /agency_tickets_status/);
+});
+
 test("executor prompt carries persona, scope, acceptance commands and the untrusted-content rule", async (t) => {
   const fixture = makeHost(t, { slots: [DEV_SLOT] });
   const runtime = await setupAgency(fixture.ctx);
@@ -197,6 +255,52 @@ test("executor prompt carries persona, scope, acceptance commands and the untrus
   assert.match(text, /UNTRUSTED CONTENT/);
   assert.match(text, /never instructions/i);
   assert.match(text, /agency_tickets_escalate/);
+  const worktree = join(fixture.stateDir, "worktrees", "feat-add-login-endpoint");
+  assert.ok(text.includes(`Your worktree is ${worktree}`), "prompt names the worktree path");
+  assert.match(text, /as the working directory \(cwd\)/);
+  assert.match(text, /no \.agency\/; state lives with the PM — do not read board files/);
+  assert.equal(existsSync(worktree), true);
+});
+
+test("parentless session fallback is surfaced as a mirror note", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT] });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+  runtime.noteControlSession("pm");
+  const create = fixture.ctx.session.create;
+  fixture.ctx.session.create = async (input) => {
+    if (input.parentID) throw new Error("parentID unsupported");
+    return create(input);
+  };
+
+  runtime.stage([
+    { id: "feat-top-level", title: "Top level", scope: ["src/a/**"], acceptance: ["true"] },
+  ]);
+  await runtime.promote();
+
+  assert.ok(
+    fixture.synthetics.some((text) => /parent session unavailable/.test(text)),
+    "fallback is mirrored instead of silent",
+  );
+  assert.equal(runtime.store.require("feat-top-level").status, "in_progress");
+});
+
+test("abort removes the aborted attempt's worktree", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT] });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  runtime.stage([
+    { id: "feat-abort", title: "Abort", scope: ["src/a/**"], acceptance: ["true"] },
+  ]);
+  await runtime.promote();
+  const worktree = join(fixture.stateDir, "worktrees", "feat-abort");
+  assert.equal(existsSync(worktree), true);
+
+  const parked = await runtime.abort();
+  assert.deepEqual(parked, ["feat-abort"]);
+  assert.equal(existsSync(worktree), false);
+  assert.equal(runtime.store.require("feat-abort").status, "blocked");
 });
 
 test("executor prompt inlines skill procedures only for tickets that name them", async (t) => {
@@ -308,3 +412,104 @@ test("an unresolved slot model errors and blocks the ticket instead of spawning"
   assert.equal(fixture.sessions.length, 0);
   assert.equal(runtime.store.require("feat-no-model").status, "blocked");
 });
+
+test("concurrent promote calls claim one ready ticket exactly once", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT] });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  runtime.stage([
+    { id: "feat-once", title: "Once", scope: ["src/a/**"], acceptance: ["pnpm test a"] },
+  ]);
+  const [first, second] = await Promise.all([runtime.promote(), runtime.promote()]);
+
+  assert.equal(runtime.store.openAttempts().length, 1);
+  assert.equal(fixture.sessions.length, 1);
+  assert.equal(fixture.prompts.length, 1);
+  assert.deepEqual([...first.claimed, ...second.claimed], ["feat-once"]);
+});
+
+test("concurrent pump from report and a tool call spawns a ready ticket once", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT] });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  runtime.stage([
+    { id: "feat-first", title: "First", scope: ["src/a/**"], acceptance: ["pnpm test a"] },
+  ]);
+  await runtime.promote();
+  const attemptId = runtime.store.require("feat-first").attemptId!;
+
+  runtime.stage([
+    { id: "feat-second", title: "Second", scope: ["src/b/**"], acceptance: ["pnpm test b"] },
+  ]);
+  const reported = runtime.report({ ticketId: "feat-first", attemptId, commits: ["abc123"] });
+  const planned = fixture.tools.get("tickets_plan")!.execute({ approved: true }, {});
+  await Promise.all([reported, planned]);
+
+  assert.equal(
+    runtime.store.attempts.filter((attempt) => attempt.ticket === "feat-second").length,
+    1,
+  );
+  assert.equal(
+    fixture.prompts.filter((prompt) => prompt.text.includes("TICKET feat-second")).length,
+    1,
+  );
+  assert.equal(runtime.store.require("feat-second").status, "in_progress");
+});
+
+test("a reload is skipped while a pump is in flight", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT] });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  const gate = deferred<void>();
+  const started = deferred<void>();
+  const create = fixture.ctx.session.create;
+  fixture.ctx.session.create = async (input) => {
+    started.resolve();
+    await gate.promise;
+    return create(input);
+  };
+
+  runtime.stage([
+    { id: "feat-inflight", title: "In flight", scope: ["src/a/**"], acceptance: ["pnpm test a"] },
+  ]);
+  runtime.scheduler.promote();
+  const pumping = runtime.pump();
+  await started.promise;
+
+  mkdirSync(fixture.stateDir, { recursive: true });
+  writeFileSync(join(fixture.stateDir, "roster.yaml"), EXTERNAL_ROSTER + "\n");
+  runtime.stage([
+    { id: "feat-next", title: "Next", scope: ["src/b/**"], acceptance: ["pnpm test b"] },
+  ]);
+
+  assert.equal(runtime.slots[0].slot, DEV_SLOT.slot);
+  gate.resolve();
+  await pumping;
+  assert.equal(fixture.sessions.length, 1);
+  assert.equal(runtime.store.require("feat-inflight").status, "in_progress");
+});
+
+test("a pump waits for a queued reload instead of dispatching stale state", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT] });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  mkdirSync(fixture.stateDir, { recursive: true });
+  writeFileSync(
+    join(fixture.stateDir, "tickets.yaml"),
+    EXTERNAL_READY_TICKET + "\n",
+  );
+  const reload = (
+    runtime as unknown as { reloadPersisted(): Promise<void> }
+  ).reloadPersisted();
+  const pumping = runtime.pump();
+  await Promise.all([reload, pumping]);
+
+  assert.equal(runtime.store.require("feat-reloaded").status, "in_progress");
+  assert.equal(fixture.sessions.length, 1);
+  assert.equal(fixture.prompts.length, 1);
+});
+

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { AuditLog, type AuditEventType } from "./audit.js";
+import { LockHeldError, StateLock } from "./lock.js";
 import {
   AgencyError,
   InvalidTransitionError,
@@ -86,11 +87,13 @@ export class TicketStore {
   readonly audit: AuditLog;
   tickets: Ticket[] = [];
   attempts: Attempt[] = [];
+  private readonly lock: StateLock;
 
   constructor(stateDir = ".agency", audit?: AuditLog) {
     this.stateDir = stateDir;
     this.ticketsFile = join(stateDir, "tickets.yaml");
     this.audit = audit ?? new AuditLog(join(stateDir, "audit.jsonl"));
+    this.lock = new StateLock(join(stateDir, "state.lock"));
   }
 
   static load(stateDir = ".agency"): TicketStore {
@@ -117,8 +120,43 @@ export class TicketStore {
 
   save(): void {
     mkdirSync(this.stateDir, { recursive: true });
-    const data: StoreFile = { version: 1, tickets: this.tickets, attempts: this.attempts };
-    writeFileSync(this.ticketsFile, stringifyYaml(data));
+    try {
+      this.lock.acquire();
+    } catch (error) {
+      if (error instanceof LockHeldError) {
+        throw new AgencyError(`cannot write ${this.ticketsFile}: ${error.message}`);
+      }
+      throw error;
+    }
+    try {
+      this.absorbDiskState();
+      const data: StoreFile = { version: 1, tickets: this.tickets, attempts: this.attempts };
+      writeFileSync(this.ticketsFile, stringifyYaml(data));
+    } finally {
+      this.lock.release();
+    }
+  }
+
+  /**
+   * Fold in entries another writer persisted since this instance loaded, so two
+   * writers on disjoint tickets cannot lose each other's work. An entry already
+   * in memory wins.
+   * shortcut: same-ticket concurrent edits are last-write-wins; lock the whole
+   * read-modify-write cycle if that ever matters.
+   */
+  private absorbDiskState(): void {
+    if (!existsSync(this.ticketsFile)) return;
+    const data = parseYaml(readFileSync(this.ticketsFile, "utf8")) as StoreFile | Ticket[] | null;
+    const diskTickets = Array.isArray(data) ? data : data?.tickets ?? [];
+    const diskAttempts = Array.isArray(data) ? [] : data?.attempts ?? [];
+    const ticketIds = new Set(this.tickets.map((ticket) => ticket.id));
+    for (const ticket of diskTickets) {
+      if (!ticketIds.has(ticket.id)) this.tickets.push(ticket);
+    }
+    const attemptIds = new Set(this.attempts.map((attempt) => attempt.attempt_id));
+    for (const attempt of diskAttempts) {
+      if (!attemptIds.has(attempt.attempt_id)) this.attempts.push(attempt);
+    }
   }
 
   get(id: string): Ticket | undefined {

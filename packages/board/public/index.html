@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>Agency board</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <div class="shell">
+      <header class="masthead">
+        <div>
+          <p class="eyebrow">Agency</p>
+          <h1>Live board</h1>
+          <p class="summary" id="board-summary">Reading state…</p>
+        </div>
+        <p class="status" id="board-status" data-state="connecting">Connecting</p>
+      </header>
+
+      <p class="error" id="board-error" role="alert" hidden></p>
+
+      <main class="board-grid">
+        <section class="panel panel--tickets" aria-labelledby="tickets-title">
+          <header class="panel__header">
+            <h2 id="tickets-title">Tickets</h2>
+          </header>
+          <div class="widget" id="tickets" data-widget="tickets"></div>
+        </section>
+
+        <section class="panel panel--git" aria-labelledby="git-graph-title">
+          <header class="panel__header">
+            <h2 id="git-graph-title">Git graph</h2>
+          </header>
+          <div class="widget" id="git-graph" data-widget="git-graph"></div>
+        </section>
+
+        <section class="panel panel--cost" aria-labelledby="cost-title">
+          <header class="panel__header">
+            <h2 id="cost-title">Cost</h2>
+          </header>
+          <div class="widget" id="cost" data-widget="cost"></div>
+        </section>
+
+        <section class="panel panel--sessions" aria-labelledby="sessions-title">
+          <header class="panel__header">
+            <h2 id="sessions-title">Sessions</h2>
+          </header>
+          <div class="widget" id="sessions" data-widget="sessions"></div>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <span>Reads tickets and board threads every 3 s.</span>
+        <span>No model calls while idle.</span>
+      </footer>
+    </div>
+    <noscript>This board needs JavaScript to read agency state.</noscript>
+  </body>
+</html>

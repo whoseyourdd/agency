@@ -51,13 +51,11 @@ export async function worktreeAdd(
   await gitOk(["worktree", "add", "-b", branch, path, base], repo);
 }
 
-/** Best-effort removal: force-remove the registration, then the directory. */
+/** Best-effort removal: force-remove the registration, then the directory and stale entries. */
 export async function worktreeRemove(repo: string, path: string): Promise<void> {
   const result = await git(["worktree", "remove", "--force", path], repo);
-  if (result.code !== 0) {
-    await git(["worktree", "prune"], repo);
-    rmSync(path, { recursive: true, force: true });
-  }
+  if (result.code !== 0) rmSync(path, { recursive: true, force: true });
+  await git(["worktree", "prune"], repo);
 }
 
 export async function deleteBranch(repo: string, branch: string): Promise<void> {

@@ -146,7 +146,7 @@ export function toolDefinitions(runtime: AgencyRuntime): ToolDefinition[] {
       input: object({ ticketId: TICKET_ID }, ["ticketId"]),
       options: { namespace: "agency", codemode: true },
       execute: async (input) => {
-        const ticket = runtime.cancel(requireTicketId(input.ticketId));
+        const ticket = await runtime.cancel(requireTicketId(input.ticketId));
         return json({ ticket: ticket.id, status: ticket.status });
       },
     },
@@ -165,12 +165,12 @@ export function toolDefinitions(runtime: AgencyRuntime): ToolDefinition[] {
       description: "Revoke every open attempt and park the run; a human must resume explicitly.",
       input: object({}),
       options: { namespace: "agency", codemode: true },
-      execute: async () => json({ parked: runtime.abort(), paused: true }),
+      execute: async () => json({ parked: await runtime.abort(), paused: true }),
     },
     {
       name: "tickets_claim",
       description:
-        "Claim a ready ticket and get its subagent dispatch package: launch the returned `agent` via your subagent tool with the returned `prompt` verbatim (the child session is the executor).",
+        "Headless/manual fallback only: claim a ready ticket and get its subagent dispatch package ({ agent, prompt } for your own subagent tool). Normal dispatch is automatic after tickets_plan(approved:true).",
       input: object({ ticketId: TICKET_ID, slot: STRING }, ["ticketId"]),
       options: { namespace: "agency", codemode: true },
       execute: async (input, context) => {
