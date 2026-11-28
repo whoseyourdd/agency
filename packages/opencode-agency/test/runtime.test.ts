@@ -363,7 +363,7 @@ test("reload: external roster.yaml and tickets.yaml edits take effect on next pr
     "    skills: []",
     "    persona: External worker persona.",
   ].join("\n");
-  writeFileSync(join(mkdirSync(fixture.stateDir, { recursive: true }), "tickets.yaml"), externalTicket + "\n");
+  writeFileSync(join(mkdirSync(fixture.stateDir, { recursive: true }) ?? fixture.stateDir, "tickets.yaml"), externalTicket + "\n");
   writeFileSync(join(fixture.stateDir, "roster.yaml"), externalRoster + "\n");
 
   await runtime.promote();
