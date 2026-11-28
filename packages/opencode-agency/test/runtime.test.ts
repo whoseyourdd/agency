@@ -57,6 +57,7 @@ function makeHost(t: TestContext, options: Record<string, unknown> = {}): Fixtur
     skill: {
       transform: async (callback) => {
         callback({
+          get: (id) => skills.get(id),
           add: (skill) => skills.set(skill.id, skill),
           update: () => {},
           remove: (id) => skills.delete(id),

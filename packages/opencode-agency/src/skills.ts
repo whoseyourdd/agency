@@ -32,20 +32,17 @@ function parseSkillMd(file: string): SkillMd {
  * Register the skills shipped with the plugin (`skills/*.md`) so slot skill
  * references resolve. Persons/slots bind ids; content loads on demand (§5.2).
  * Defers to already-registered skills: if the user has `ponytail` etc.
- * installed, their copy wins and we ship nothing for that id.
+ * installed, their copy wins and we ship nothing for that id. Existence is
+ * checked via editor.get() inside the transform — host skill-list shapes vary.
  */
 export async function registerSkills(ctx: AgencyContext): Promise<void> {
   const dir = join(import.meta.dirname, "..", "skills");
-  const existing = new Set(
-    ((await ctx.skill.list?.({})) ?? []).map((s) => s?.id).filter(Boolean) as string[],
-  );
   const skills = readdirSync(dir)
     .filter((f) => f.endsWith(".md"))
-    .map((f) => parseSkillMd(join(dir, f)))
-    .filter((s) => !existing.has(s.id));
-  if (skills.length === 0) return;
+    .map((f) => parseSkillMd(join(dir, f)));
   await ctx.skill.transform((editor) => {
     for (const s of skills) {
+      if (editor.get?.(s.id)) continue; // already registered: installed copy wins
       editor.add({
         id: s.id,
         name: s.name,

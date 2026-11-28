@@ -69,6 +69,7 @@ export interface AgencyContext {
 }
 
 export interface SkillEditor {
+  get?(id: string): { id: string } | undefined;
   add(skill: {
     id: string;
     name: string;
