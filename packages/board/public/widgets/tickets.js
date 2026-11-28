@@ -20,11 +20,13 @@ const STYLES = `
 .ticket-board__card { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--line); border-left: 3px solid var(--muted); border-radius: 6px; background: var(--bg); }
 .ticket-board__id { color: var(--muted); overflow-wrap: anywhere; }
 .ticket-board__title { overflow-wrap: anywhere; }
-.ticket-board__column[data-column="ready"] .ticket-board__card { border-left-color: var(--warn); }
-.ticket-board__column[data-column="in_progress"] .ticket-board__card { border-left-color: var(--info); }
-.ticket-board__column[data-column="review"] .ticket-board__card { border-left-color: var(--info); }
-.ticket-board__column[data-column="blocked"] .ticket-board__card { border-left-color: var(--bad); }
-.ticket-board__column[data-column="done"] .ticket-board__card { border-left-color: var(--good); }
+.ticket-board__column[data-column="pending"] .ticket-board__card { border-left-color: var(--status-pending); }
+.ticket-board__column[data-column="ready"] .ticket-board__card { border-left-color: var(--status-ready); }
+.ticket-board__column[data-column="in_progress"] .ticket-board__card { border-left-color: var(--status-in-progress); }
+.ticket-board__column[data-column="review"] .ticket-board__card { border-left-color: var(--status-review); }
+.ticket-board__column[data-column="blocked"] .ticket-board__card { border-left-color: var(--status-blocked); }
+.ticket-board__column[data-column="done"] .ticket-board__card { border-left-color: var(--status-done); }
+.ticket-board__column[data-column="cancelled"] .ticket-board__card { border-left-color: var(--status-cancelled); }
 `;
 
 const ENTITIES = {

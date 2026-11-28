@@ -3,52 +3,61 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="color-scheme" content="light dark">
+    <meta name="color-scheme" content="dark light">
     <title>Agency board</title>
     <link rel="stylesheet" href="/styles.css">
     <script type="module" src="/app.js"></script>
   </head>
   <body>
     <div class="shell">
-      <header class="masthead">
-        <div>
-          <p class="eyebrow">Agency</p>
-          <h1>Live board</h1>
-          <p class="summary" id="board-summary">Reading state…</p>
+      <header class="topbar">
+        <div class="topbar__run">
+          <span class="topbar__brand">Agency</span>
+          <span class="topbar__name" id="run-name">Board run</span>
         </div>
-        <p class="status" id="board-status" data-state="connecting">Connecting</p>
+        <div class="topbar__progress">
+          <div class="progress" id="run-progress" role="progressbar" aria-label="Run progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div class="progress__fill" id="run-progress-fill" style="width: 0%"></div>
+          </div>
+          <span class="mono topbar__percent" id="run-progress-label">0%</span>
+        </div>
+        <div class="topbar__meta">
+          <span class="summary" id="board-summary">Reading state…</span>
+          <p class="status" id="board-status" data-state="connecting">Connecting</p>
+          <time class="mono topbar__clock" id="board-clock">--:--:--</time>
+        </div>
       </header>
 
       <p class="error" id="board-error" role="alert" hidden></p>
 
       <main class="board-grid">
-        <section class="panel panel--tickets" aria-labelledby="tickets-title">
-          <header class="panel__header">
-            <h2 id="tickets-title">Tickets</h2>
-          </header>
+        <details class="panel panel--tickets" open>
+          <summary class="panel__header">
+            <h2 id="tickets-title">Tickets <span class="panel__count" data-count="tickets">—</span></h2>
+          </summary>
           <div class="widget" id="tickets" data-widget="tickets"></div>
-        </section>
+        </details>
 
-        <section class="panel panel--git" aria-labelledby="git-graph-title">
-          <header class="panel__header">
-            <h2 id="git-graph-title">Git graph</h2>
-          </header>
+        <details class="panel panel--git" open>
+          <summary class="panel__header">
+            <h2 id="git-graph-title">Git graph <span class="panel__count" data-count="git-graph">—</span></h2>
+          </summary>
           <div class="widget" id="git-graph" data-widget="git-graph"></div>
-        </section>
+        </details>
 
-        <section class="panel panel--cost" aria-labelledby="cost-title">
-          <header class="panel__header">
-            <h2 id="cost-title">Cost</h2>
-          </header>
-          <div class="widget" id="cost" data-widget="cost"></div>
-        </section>
-
-        <section class="panel panel--sessions" aria-labelledby="sessions-title">
-          <header class="panel__header">
-            <h2 id="sessions-title">Sessions</h2>
-          </header>
+        <details class="panel panel--sessions">
+          <summary class="panel__header">
+            <h2 id="sessions-title">Sessions <span class="panel__count" data-count="sessions">—</span></h2>
+          </summary>
           <div class="widget" id="sessions" data-widget="sessions"></div>
-        </section>
+        </details>
+
+        <details class="panel panel--cost">
+          <summary class="panel__header">
+            <h2 id="cost-title">Cost <span class="panel__count" data-count="cost">—</span></h2>
+          </summary>
+          <div class="widget" id="cost" data-widget="cost"></div>
+        </details>
       </main>
 
       <footer class="footer">

@@ -33,6 +33,17 @@ export function countTickets(tickets = []) {
   return counts;
 }
 
+// Cancelled tickets leave the plan, so they do not hold completion below 100%.
+export function ticketProgress(tickets = []) {
+  const active = tickets.filter((ticket) => ticket.status !== "cancelled");
+  const done = active.filter((ticket) => ticket.status === "done").length;
+  return {
+    done,
+    total: active.length,
+    percent: active.length === 0 ? 0 : Math.round((done / active.length) * 100),
+  };
+}
+
 function summarize(state) {
   const counts = countTickets(state.tickets);
   return [
@@ -57,9 +68,42 @@ function setError(root, message) {
   banner.textContent = message ?? "";
 }
 
+function setCount(root, key, value) {
+  const slot = root.querySelector(`[data-count="${key}"]`);
+  if (slot) slot.textContent = String(value);
+}
+
+function paidTicketCount(costs) {
+  if (!costs || typeof costs !== "object") return 0;
+  const tickets = costs.tickets;
+  if (!tickets || typeof tickets !== "object") return 0;
+  return Object.values(tickets).filter((usage) => Number(usage?.usd) > 0).length;
+}
+
+function paintRunProgress(root, tickets) {
+  const progress = ticketProgress(tickets);
+  const bar = root.querySelector("#run-progress");
+  const fill = root.querySelector("#run-progress-fill");
+  const label = root.querySelector("#run-progress-label");
+  if (bar) bar.setAttribute("aria-valuenow", String(progress.percent));
+  if (fill) fill.style.width = `${progress.percent}%`;
+  if (label) label.textContent = `${progress.percent}%`;
+}
+
+export function paintClock(root = document, now = new Date()) {
+  const clock = root.querySelector("#board-clock");
+  if (clock) clock.textContent = now.toLocaleTimeString();
+}
+
 export async function renderState(state, root = document) {
   const summary = root.querySelector("#board-summary");
   if (summary) summary.textContent = summarize(state);
+
+  const tickets = Array.isArray(state?.tickets) ? state.tickets : [];
+  paintRunProgress(root, tickets);
+  setCount(root, "tickets", tickets.length);
+  setCount(root, "git-graph", Array.isArray(state?.gitGraph) ? state.gitGraph.length : 0);
+  setCount(root, "cost", paidTicketCount(state?.costs));
 
   await Promise.all(
     WIDGETS.map(async (widget) => {
@@ -98,6 +142,8 @@ async function tick() {
 }
 
 if (typeof document !== "undefined") {
+  paintClock(document);
+  setInterval(() => paintClock(document), 1000);
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => void tick(), { once: true });
   } else {

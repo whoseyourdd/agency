@@ -123,6 +123,11 @@ export function renderEvent(event, time) {
 
 const mounted = new WeakMap();
 
+function setPanelCount(element, count) {
+  const slot = element.closest?.(".panel")?.querySelector?.('[data-count="sessions"]');
+  if (slot) slot.textContent = String(count);
+}
+
 export function mount(element) {
   if (!element) return;
   const refresh = mounted.get(element);
@@ -189,6 +194,7 @@ export function mount(element) {
       if (preferredID && sessions.some((session) => session.id === preferredID)) selectedID = preferredID;
       if (!sessions.some((session) => session.id === selectedID)) selectedID = sessions[0]?.id ?? "";
       paint();
+      setPanelCount(element, sessions.length);
       setNotice("");
     } catch (error) {
       setNotice(`Sessions unavailable: ${error instanceof Error ? error.message : "unknown error"}`, "error");
