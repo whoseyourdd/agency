@@ -199,6 +199,34 @@ test("executor prompt carries persona, scope, acceptance commands and the untrus
   assert.match(text, /agency_tickets_escalate/);
 });
 
+test("executor prompt inlines skill procedures only for tickets that name them", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT] });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  runtime.stage([
+    {
+      id: "feat-ui-screen",
+      title: "Build screen",
+      scope: ["src/ui/**"],
+      acceptance: ["pnpm test ui"],
+      skills: ["clean-code"],
+    },
+  ]);
+  await runtime.promote();
+  const text = fixture.prompts[0].text;
+  assert.match(text, /SKILLS — follow these procedures/);
+  assert.match(text, /### Skill: clean-code/);
+
+  const attemptId = runtime.store.require("feat-ui-screen").attemptId!;
+  await runtime.report({ ticketId: "feat-ui-screen", attemptId, commits: ["abc123"] });
+  runtime.stage([
+    { id: "feat-plain", title: "Plain", scope: ["src/x/**"], acceptance: ["pnpm test x"] },
+  ]);
+  await runtime.promote();
+  assert.doesNotMatch(fixture.prompts[1].text, /SKILLS — follow these procedures/);
+});
+
 test("a slot reuses its stored sessionID on the next ticket", async (t) => {
   const fixture = makeHost(t, { slots: [DEV_SLOT] });
   const runtime = await setupAgency(fixture.ctx);

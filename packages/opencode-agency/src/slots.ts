@@ -1,4 +1,8 @@
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { AgencyError, type Attempt, type TeamSlot, type Ticket } from "agency-core";
+import { shippedSkillContent } from "./skills.js";
 import type { PermissionRule, SessionHost } from "./host.js";
 
 const CAPTAIN_TOOLS = [
@@ -25,8 +29,28 @@ export function executorPermissions(): PermissionRule[] {
   }));
 }
 
+/**
+ * Resolve a ticket-named skill id to a prompt-ready note (§5.2 per-ticket loading:
+ * only tickets that name the skill pay for it). Plugin-shipped markdown skills
+ * inline their content; folder skills installed by the host (`npx skills add`)
+ * get a pointer — the executor reads SKILL.md and runs scripts from that folder.
+ * shortcut: folder locations are host-version specific; extend here if OpenCode changes install paths.
+ */
+export function skillNote(id: string): string | undefined {
+  const shipped = shippedSkillContent(id);
+  if (shipped) return `### Skill: ${id}\n\n${shipped}`;
+  const dirs = [".agents/skills", join(homedir(), ".agents/skills"), join(homedir(), ".config/opencode/skills")];
+  for (const dir of dirs) {
+    const md = resolve(dir, id, "SKILL.md");
+    if (existsSync(md)) {
+      return `Skill "${id}" is installed at ${resolve(dir, id)}. Read ${md} first and follow it for this ticket; its scripts run from that folder.`;
+    }
+  }
+  return undefined;
+}
+
 /** The ticket is the entire prompt (§7.2): persona, scope, criteria, etiquette, §8.1. */
-export function ticketPrompt(ticket: Ticket, slot: TeamSlot, attempt: Attempt): string {
+export function ticketPrompt(ticket: Ticket, slot: TeamSlot, attempt: Attempt, skills = ""): string {
   const persona = slot.persona?.trim() || "Executor. Owns the ticket end to end and stays inside its scope.";
   const scope = ticket.scope.length > 0 ? ticket.scope.map((glob) => `- ${glob}`).join("\n") : "- (all files)";
   const acceptance =
@@ -34,6 +58,7 @@ export function ticketPrompt(ticket: Ticket, slot: TeamSlot, attempt: Attempt): 
       ? ticket.acceptance.map((command) => `- ${command}`).join("\n")
       : "- (none: report blocked instead of claiming done)";
   const commitPrefix = /^(feat|fix|chore|refactor|docs)-/.exec(ticket.id)?.[1] ?? "chore";
+  const skillBlock = skills.trim() ? `\nSKILLS — follow these procedures for this ticket:\n${skills.trim()}\n` : "";
 
   return `You are ${slot.slot}, an executor in this repo's dev agency.
 
@@ -50,7 +75,7 @@ Parent: ${ticket.parent ?? "(none)"}
 SCOPE — you may only modify files matching:
 ${scope}
 Never edit files outside this scope and never fix another ticket's files.
-
+${skillBlock}
 READ/WRITE RULES
 - You may READ the entire repository: any file, any folder (client, server, docs, configs) — read freely to understand context.
 - You may WRITE (create, modify, delete) ONLY files matching SCOPE above.
@@ -146,7 +171,11 @@ export class SlotRuntime {
       sessionID,
       model: { providerID: slot.provider, id: slot.model },
     });
-    await this.host.prompt({ sessionID, text: ticketPrompt(ticket, slot, attempt) });
+    const skills = (ticket.skills ?? [])
+      .map(skillNote)
+      .filter((note): note is string => Boolean(note))
+      .join("\n\n");
+    await this.host.prompt({ sessionID, text: ticketPrompt(ticket, slot, attempt, skills) });
     this.notify?.(`${slot.slot} claimed ${ticket.id} (${attempt.attempt_id}) — session ${sessionID}`);
     return sessionID;
   }

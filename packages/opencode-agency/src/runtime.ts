@@ -21,7 +21,7 @@ import {
   type Attempt,
 } from "agency-core";
 import type { AgencyContext, AgencyEvent, EventHost, SessionHost } from "./host.js";
-import { SlotRuntime, ticketPrompt } from "./slots.js";
+import { SlotRuntime, skillNote, ticketPrompt } from "./slots.js";
 
 export type AutoMergeMode = "off" | "on-acceptance-tests";
 
@@ -277,7 +277,20 @@ export class AgencyRuntime {
       throw new AgencyError(`slot ${attempt.slot} vanished`);
     }
     this.mirror(`${slot.slot} claimed ${ticket.id} (${attempt.attempt_id}) — launch via subagent tool`);
-    return { ticket, attempt, agent: slot.slot, prompt: ticketPrompt(ticket, slot, attempt) };
+    return {
+      ticket,
+      attempt,
+      agent: slot.slot,
+      prompt: ticketPrompt(
+        ticket,
+        slot,
+        attempt,
+        (ticket.skills ?? [])
+          .map(skillNote)
+          .filter((note): note is string => Boolean(note))
+          .join("\n\n"),
+      ),
+    };
   }
 
   async report(input: ReportInput): Promise<{ ticket: Ticket; merge?: MergeResult }> {
