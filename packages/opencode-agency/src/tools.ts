@@ -146,7 +146,7 @@ export function toolDefinitions(runtime: AgencyRuntime): ToolDefinition[] {
       input: object({ ticketId: TICKET_ID }, ["ticketId"]),
       options: { namespace: "agency", codemode: true },
       execute: async (input) => {
-        const ticket = runtime.cancel(requireTicketId(input.ticketId));
+        const ticket = await runtime.cancel(requireTicketId(input.ticketId));
         return json({ ticket: ticket.id, status: ticket.status });
       },
     },
@@ -165,7 +165,7 @@ export function toolDefinitions(runtime: AgencyRuntime): ToolDefinition[] {
       description: "Revoke every open attempt and park the run; a human must resume explicitly.",
       input: object({}),
       options: { namespace: "agency", codemode: true },
-      execute: async () => json({ parked: runtime.abort(), paused: true }),
+      execute: async () => json({ parked: await runtime.abort(), paused: true }),
     },
     {
       name: "tickets_claim",

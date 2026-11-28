@@ -9,6 +9,7 @@ import {
   loadRoster,
   mergeTicket,
   preFlight as runPreFlight,
+  removeTicketWorktree,
   resolveGuards,
   saveRoster,
   type EscalationOutcome,
@@ -160,7 +161,16 @@ export class AgencyRuntime {
     const persisted = loadRoster(this.rosterFile);
     this.slots = (persisted ?? this.options.slots).slice(0, this.options.maxMembers);
     this.scheduler = new Scheduler(this.store, this.slots, { guards: this.options.guards });
-    this.slotsRuntime = new SlotRuntime(this.sessionHost, this.slots, (text) => void this.mirror(text));
+    this.slotsRuntime = this.newSlotRuntime();
+  }
+
+  /** Executors run in per-ticket worktrees under `<stateDir>/worktrees`, never the shared checkout. */
+  private newSlotRuntime(): SlotRuntime {
+    return new SlotRuntime(this.sessionHost, this.slots, (text) => void this.mirror(text), {
+      store: this.store,
+      repo: this.repoRoot,
+      integrationBranch: this.options.integrationBranch,
+    });
   }
 
   private preFlightFn?: (dir: string, integrationBranch: string) => Promise<PreFlightResult>;
@@ -202,7 +212,7 @@ export class AgencyRuntime {
     this.store.load(); // scheduler holds this same store instance, mutated in place
     if (!rosterChanged) return;
     this.scheduler = new Scheduler(this.store, this.slots, { guards: this.options.guards });
-    this.slotsRuntime = new SlotRuntime(this.sessionHost, this.slots, (text) => void this.mirror(text));
+    this.slotsRuntime = this.newSlotRuntime();
     this.slotsRuntime.setParentSession(this.controlSessionID);
   }
 
@@ -324,7 +334,7 @@ export class AgencyRuntime {
       return await this.slotsRuntime.start(ticket, attempt);
     } catch (error) {
       const finding = `dispatch failed: ${(error as Error).message}`;
-      this.release(ticket.id, attempt.attempt_id, finding);
+      await this.release(ticket.id, attempt.attempt_id, finding);
       throw error;
     }
   }
@@ -342,8 +352,16 @@ export class AgencyRuntime {
     const { ticket, attempt } = await this.scheduler.claim(ticketId, slotName);
     const slot = this.slots.find((s) => s.slot === attempt.slot);
     if (!slot) {
-      this.release(ticket.id, attempt.attempt_id, "dispatch failed: slot disappeared");
+      await this.release(ticket.id, attempt.attempt_id, "dispatch failed: slot disappeared");
       throw new AgencyError(`slot ${attempt.slot} vanished`);
+    }
+    let worktree: string | undefined;
+    try {
+      worktree = await this.slotsRuntime.prepareWorktree(ticket);
+    } catch (error) {
+      const finding = `dispatch failed: ${(error as Error).message}`;
+      await this.release(ticket.id, attempt.attempt_id, finding);
+      throw error;
     }
     this.mirror(`${slot.slot} claimed ${ticket.id} (${attempt.attempt_id}) — launch via subagent tool`);
     return {
@@ -358,6 +376,7 @@ export class AgencyRuntime {
           .map(skillNote)
           .filter((note): note is string => Boolean(note))
           .join("\n\n"),
+        worktree,
       ),
     };
   }
@@ -373,6 +392,8 @@ export class AgencyRuntime {
         ? `${input.ticketId} failed its criteria — blocked with finding: ${input.summary ?? "(none)"}`
         : `${input.ticketId} passed its criteria (${input.commits.length} commit${input.commits.length === 1 ? "" : "s"})`,
     );
+    // A failed attempt goes back to ready/blocked: drop its worktree so a retry starts clean.
+    if (ticket.status !== "review") await this.releaseWorktree(ticket.id);
     let merge: MergeResult | undefined;
     if (ticket.status === "review" && this.options.autoMerge === "on-acceptance-tests") {
       merge = await this.mergeNow(ticket.id);
@@ -383,6 +404,7 @@ export class AgencyRuntime {
 
   async escalate(input: EscalateInput): Promise<EscalationOutcome> {
     const outcome = fileEscalation(this.scheduler, this.board, input);
+    await this.releaseWorktree(input.ticketId);
     await this.pump();
     return outcome;
   }
@@ -402,7 +424,7 @@ export class AgencyRuntime {
     });
   }
 
-  cancel(ticketId: string): Ticket {
+  async cancel(ticketId: string): Promise<Ticket> {
     const ticket = this.store.require(ticketId);
     if (ticket.status === "cancelled") return ticket;
     if (ticket.status === "done") throw new AgencyError(`${ticketId} is done; it cannot be cancelled`);
@@ -412,6 +434,7 @@ export class AgencyRuntime {
         this.store.closeAttempt(attempt.attempt_id, "revoked", "ticket cancelled");
       }
     }
+    await this.releaseWorktree(ticketId);
     return this.store.transition(ticketId, "cancelled", { note: "cancelled by PM/human" });
   }
 
@@ -421,7 +444,7 @@ export class AgencyRuntime {
   }
 
   /** Revoke every open attempt and park the run until a human resumes (§9). */
-  abort(): string[] {
+  async abort(): Promise<string[]> {
     this.paused = true;
     const parked: string[] = [];
     for (const attempt of this.store.openAttempts()) {
@@ -433,6 +456,7 @@ export class AgencyRuntime {
           note: "aborted; explicit resume required",
         });
       }
+      await this.releaseWorktree(attempt.ticket);
       parked.push(attempt.ticket);
     }
     this.slotsRuntime.resetSessions();
@@ -544,7 +568,7 @@ export class AgencyRuntime {
     this.controller.abort();
   }
 
-  private release(ticketId: string, attemptId: string, finding: string): void {
+  private async release(ticketId: string, attemptId: string, finding: string): Promise<void> {
     const attempt = this.store.findAttempt(attemptId);
     if (attempt?.status === "open") {
       this.store.closeAttempt(attemptId, "revoked", finding);
@@ -552,6 +576,19 @@ export class AgencyRuntime {
     const ticket = this.store.get(ticketId);
     if (ticket?.status === "in_progress") {
       this.store.transition(ticketId, "blocked", { attempt_id: attemptId, note: finding });
+    }
+    await this.releaseWorktree(ticketId);
+  }
+
+  /** Best-effort cleanup: the worktree directory belongs to an attempt that is no longer live. */
+  private async releaseWorktree(ticketId: string): Promise<void> {
+    try {
+      await removeTicketWorktree(this.store, ticketId, {
+        repo: this.repoRoot,
+        integrationBranch: this.options.integrationBranch,
+      });
+    } catch {
+      await this.mirror(`${ticketId}: could not remove worktree; merge/abort prune will retry`);
     }
   }
 }
