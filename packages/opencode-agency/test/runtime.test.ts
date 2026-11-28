@@ -142,7 +142,7 @@ test("registers all 14 coordination tools and 5 agency commands", async (t) => {
   );
   assert.deepEqual(
     [...fixture.commands.keys()].sort(),
-    ["agency-fire", "agency-hire", "agency-init", "agency-init-monorepo", "agency-run", "agency-status"],
+    ["agency-board", "agency-fire", "agency-hire", "agency-init", "agency-init-monorepo", "agency-run", "agency-status"],
   );
 });
 

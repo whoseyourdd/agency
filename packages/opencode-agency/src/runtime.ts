@@ -382,14 +382,26 @@ export class AgencyRuntime {
       counts.set(ticket.status, (counts.get(ticket.status) ?? 0) + 1);
     }
     const summary = [...counts].map(([status, count]) => `${status}=${count}`).join(" ");
-    const lines = this.store.tickets.map((ticket) => {
-      const who = ticket.assignee ? ` (${ticket.assignee})` : "";
-      const why = ticket.status === "blocked" ? ` <- ${ticket.notes.at(-1) ?? "blocked"}` : "";
-      return `${ticket.id} [${ticket.status}] ${ticket.title}${who}${why}`;
-    });
-    return `BOARD ${join(this.repoRoot, this.options.stateDir, "tickets.yaml")}\ntickets: ${
-      this.store.tickets.length
-    }${summary ? ` (${summary})` : ""}\n${lines.join("\n")}`;
+    // Readable: short rows, blocked reasons trimmed, newest work last, capped at 10.
+    const rank = (t: Ticket): number =>
+      t.status === "in_progress" ? 0 : t.status === "ready" ? 1 : t.status === "blocked" ? 2 : t.status === "review" ? 3 : 4;
+    const rows = [...this.store.tickets]
+      .sort((a, b) => rank(a) - rank(b))
+      .map((ticket) => {
+        const who = ticket.assignee ? ` ·${ticket.assignee}` : "";
+        const why =
+          ticket.status === "blocked"
+            ? ` — ${String(ticket.notes.at(-1) ?? "blocked").replace(/\n/g, " ").slice(0, 70)}`
+            : "";
+        return `${ticket.id} [${ticket.status}] ${ticket.title.slice(0, 60)}${who}${why}`;
+      });
+    const shown = rows.slice(0, 10);
+    const more = rows.length - shown.length;
+    return (
+      `BOARD ${join(this.repoRoot, this.options.stateDir, "tickets.yaml")} — ${this.store.tickets.length} tickets${summary ? ` (${summary})` : ""}\n` +
+      shown.join("\n") +
+      (more > 0 ? `\n… +${more} more — /agency-board all to see everything` : "")
+    );
   }
 
   statusCounts(): Record<string, number> {
@@ -398,6 +410,30 @@ export class AgencyRuntime {
       counts[ticket.status] = (counts[ticket.status] ?? 0) + 1;
     }
     return counts;
+  }
+
+  /** Full ticket table + last messages/commits per thread. `limit` caps every list. */
+  boardDetail(limit: number): string {
+    const sections = this.store.tickets.map((ticket) => {
+      const fields = [
+        `${ticket.id} [${ticket.status}]${ticket.assignee ? ` (${ticket.assignee})` : ""}`,
+        `  title: ${ticket.title}`,
+        `  scope: ${ticket.scope.join(", ") || "(all)"}`,
+        `  acceptance: ${ticket.acceptance.join(" && ") || "(none)"}`,
+        `  deps: ${ticket.deps.join(", ") || "(none)"} · branch: ${ticket.branch} · commits: ${ticket.commits.length}`,
+      ];
+      const notes = ticket.notes.slice(-limit);
+      if (notes.length > 0) fields.push(`  notes (last ${notes.length}): ${notes.join(" | ")}`);
+      const commits = ticket.commits.slice(-limit);
+      if (commits.length > 0) fields.push(`  commits (last ${commits.length}): ${commits.join(", ")}`);
+      return fields.join("\n");
+    });
+    const messages = this.board.read("team");
+    const shownMessages = Number.isFinite(limit) ? messages.slice(-limit) : messages;
+    const lastMessages = shownMessages
+      .map((p) => `[${p.ts}] ${p.slot}: (${p.kind}) ${p.text}`)
+      .join("\n");
+    return `${sections.join("\n")}\n${lastMessages ? `\nLAST MESSAGES:\n${lastMessages}` : ""}`;
   }
 
   startEvents(): void {
