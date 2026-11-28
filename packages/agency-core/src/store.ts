@@ -25,12 +25,25 @@ const LIFECYCLE: Record<TicketStatus, readonly TicketStatus[]> = {
 };
 
 export function branchFor(ticketId: string): string {
-  return `tickets/ticket-${ticketId.replace("#", "-")}`;
+  return `tickets/${ticketId.replace(/^\/+/, "")}`;
+}
+
+/** Lowercase kebab slug, capped so a long finding cannot produce an unusable id. */
+function slugify(text: string): string {
+  const slug = text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60)
+    .replace(/-+$/g, "");
+  return slug || "ticket";
 }
 
 export interface NewTicket {
   id?: string;
   prefix?: TicketPrefix;
+  /** Desired slug; defaults to a slug of the title. */
+  name?: string;
   title: string;
   status?: TicketStatus;
   deps?: string[];
@@ -118,17 +131,16 @@ export class TicketStore {
     return ticket;
   }
 
-  nextId(prefix: TicketPrefix): string {
-    const pattern = new RegExp(`^${prefix}#(\\d+)$`);
-    const highest = this.tickets.reduce((max, ticket) => {
-      const match = pattern.exec(ticket.id);
-      return match ? Math.max(max, Number(match[1])) : max;
-    }, 0);
-    return `${prefix}#${String(highest + 1).padStart(3, "0")}`;
+  nextId(prefix: TicketPrefix, name = "ticket"): string {
+    const base = `${prefix}-${slugify(name)}`;
+    if (!this.get(base)) return base;
+    let suffix = 2;
+    while (this.get(`${base}-${suffix}`)) suffix++;
+    return `${base}-${suffix}`;
   }
 
   create(input: NewTicket, opts: { audit?: boolean } = {}): Ticket {
-    const id = input.id ?? this.nextId(input.prefix ?? "FEAT");
+    const id = input.id ?? this.nextId(input.prefix ?? "feat", input.name ?? input.title);
     if (!TICKET_ID_PATTERN.test(id)) throw new AgencyError(`invalid ticket id ${id}`);
     if (this.get(id)) throw new AgencyError(`ticket ${id} already exists`);
     const ticket: Ticket = {

@@ -90,7 +90,7 @@ All state lives in the repo, nothing in a database:
 - `.agency/tickets.yaml` — the board: ticket graph + statuses + attempts.
 - `.agency/boards/<ticketId>.jsonl`, `team.jsonl` — decision-log threads.
 - `.agency/audit.jsonl` — append-only events for every mutation.
-- `tickets/ticket-<ID>` branches — the work itself.
+- `tickets/<ticket-id>` branches — the work itself; commit subjects are `{prefix}: <short task>`.
 
 Any agent can read these files directly; write only through the library (the
 `StateLock` prevents concurrent writers). Reconciliation on restart diffs

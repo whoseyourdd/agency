@@ -46,10 +46,10 @@ Existing orchestrators (including dsh-agent-teams) delegate **big tasks**: one a
 ### 3.1 Ticket
 
 ```yaml
-id: FEAT#014            # FEAT#n | FIX#n | CHORE#n
+id: feat-login-endpoint  # {prefix}-{slug}: feat | fix | chore | refactor | docs
 title: Add login endpoint
 status: pending | ready | in_progress | review | done | blocked | cancelled
-deps: [FEAT#012]        # tickets that must be `done` first
+deps: [feat-auth-base]   # tickets that must be `done` first
 scope:                  # files/dirs this ticket may touch (globs)
   - "src/auth/**"
 acceptance:             # RUNNABLE COMMANDS, not prose (§3.2)
@@ -58,7 +58,7 @@ acceptance:             # RUNNABLE COMMANDS, not prose (§3.2)
 parent: null            # set on FIX tickets filed during another ticket
 escalations: 0          # max 1 per ticket (anti-loop-pit valve)
 assignee: null
-branch: tickets/ticket-FEAT-014
+branch: tickets/feat-login-endpoint
 commits: []
 notes: []
 ```
@@ -97,7 +97,7 @@ The `review` step is **executing the criteria commands and checking exit codes**
 
 ```
 <integration branch>            # e.g. main or integration
-tickets/ticket-FEAT-014         # one branch per ticket
+tickets/feat-login-endpoint     # one branch per ticket
 tickets.yaml                    # the board: ticket graph + statuses (committed to git)
 ```
 
@@ -137,9 +137,9 @@ pending → (deps done) → ready → in_progress → review → done (merged)
 ```
 Executor hits missing prerequisite
   → posts `finding` on the ticket's board thread (one line + file:line evidence)
-  → files FIX#003 (parent: FEAT#014, reason, deps)
-  → FEAT#014 status = blocked (escalations: 1)
-  → scheduler dispatches FIX#003; FEAT#014 re-enters queue after FIX#003 done
+  → files fix-cookie-parser (parent: feat-login-endpoint, reason, deps)
+  → feat-login-endpoint status = blocked (escalations: 1)
+  → scheduler dispatches fix-cookie-parser; feat-login-endpoint re-enters queue after fix-cookie-parser done
   → human reads the why on the board, next to the diff
 ```
 
@@ -161,7 +161,7 @@ slots:
 
 - A slot is **durable**: its subagent child session persists across tickets (opencode subagents are continuable by sessionID), accumulating working memory of the codebase without re-exploring.
 - Persona = a few lines in the executor prompt; no per-ticket persona UI (zero-interaction member creation).
-- Tickets claim slots; the human sees "backend#1 is on FIX#003", not session IDs.
+- Tickets claim slots; the human sees "backend#1 is on fix-cookie-parser", not session IDs.
 - Escalation etiquette lives in the persona ("one line + evidence") — this keeps the board readable.
 
 ### 5.2 Skills per slot
@@ -205,7 +205,7 @@ Post shape:
 ```json
 { "ts": "...", "slot": "backend#1", "kind": "finding | proposal | question | decision | pm",
   "text": "cookie parser mutates headers; acceptance cmd fails: pnpm test tests/auth/login.test.ts",
-  "refs": ["FIX#003", "FEAT#014"] }
+  "refs": ["fix-cookie-parser", "feat-login-endpoint"] }
 ```
 
 Flows:
@@ -222,7 +222,7 @@ Before any dashboard exists, the system is already readable:
 
 - `cat tickets.yaml` — the board: id, status, title, deps, assignee, commands.
 - `git log --graph --oneline --all --decorate` — the audit trail, with ticket-id branch decorations.
-- `git diff integration...tickets/ticket-FEAT-014` — any ticket's deliverable.
+- `git diff integration...tickets/feat-login-endpoint` — any ticket's deliverable.
 
 ### 5.5 Dev Agency (`agency`) — the agency layer
 
@@ -256,14 +256,14 @@ NEEDS YOU  2 pending: approve ticket graph (run #7) · hire draft: mika   ← on
 FEAT  auth overhaul      ▓▓▓▓░░░ 4/9 done · 2 running · 1 blocked
 COST  ▓▓▓▓░░░ 1.2M/5.0M  backend#1 ▓▓░ 180k/300k   frontend#1 ▓░ 90k
 ──────────────────────────────────────────────────────────────────────────
-RUNNING  backend#1   FIX#003  fix cookie parser edge case   pnpm test ✓ 3m
-         frontend#1  FEAT#015 wire session UI               pnpm build ✗ 1 retry
-BLOCKED  FEAT#014  ← needs FIX#003 (escalated once)
-READY    FEAT#016, CHORE#005  (waiting for free matching slot)
+RUNNING  backend#1   fix-cookie-parser  fix cookie parser edge case   pnpm test ✓ 3m
+         frontend#1  feat-session-ui    wire session UI               pnpm build ✗ 1 retry
+BLOCKED  feat-login-endpoint  ← needs fix-cookie-parser (escalated once)
+READY    feat-sso, chore-release-script  (waiting for free matching slot)
 ──────────────────────────────────────────────────────────────────────────
-NOW  backend#1 running login tests for FIX#003 (passing) · frontend#1 waiting on FIX#003
-LMSG backend#1  2m  "cookie parser mutates headers → filed FIX#003"
-CMT  a1b2c3 [FIX#003] fix cookie parser (backend#1, 2m ago)
+NOW  backend#1 running login tests for fix-cookie-parser (passing) · frontend#1 waiting on fix-cookie-parser
+LMSG backend#1  2m  "cookie parser mutates headers → filed fix-cookie-parser"
+CMT  a1b2c3 [fix-cookie-parser] fix: cookie parser edge case (backend#1, 2m ago)
 ──────────────────────────────────────────────────────────────────────────
 ↑/↓ select · g deps graph · b board detail · c cost detail · q quit    (legend)
 ```
@@ -279,7 +279,7 @@ Row by row:
 
 **Secondary screens (one keypress each, not permanent panes):**
 
-- `g` — **deps graph**: the current run's ticket DAG rendered as a Unicode tree, derived directly from `deps:` in `tickets.yaml` (no new state). Answers "why hasn't FEAT#016 started" without reading anything.
+- `g` — **deps graph**: the current run's ticket DAG rendered as a Unicode tree, derived directly from `deps:` in `tickets.yaml` (no new state). Answers "why hasn't feat-sso started" without reading anything.
 - `b` — **board detail**: full ticket table for the selected item (all fields: scope, acceptance commands, parent, escalations, branch, commits).
 - `c` — **cost detail**: per-slot spend table with per-ticket breakdown of the selected slot.
 
@@ -384,7 +384,7 @@ Attack surfaces: board posts, ticket text, FIX escalations, **test output and bu
 
 - **Per-attempt wall clock** (`ticketTimeoutMin`) and **per-command timeout** (`acceptanceCmdTimeoutSec`): hung builds/tests die instead of burning tokens silently.
 - **Cost budgets**: per ticket and per team run, in **USD** (provider price table; token counts as secondary display — §14.11). Over budget → attempt parked, ticket `blocked`, one PM notification.
-- **Team-wide escalation budget** (`escalationBudget`): more than N escalations in a run means the plan is wrong — the whole run goes to the human instead of FIX#004, FIX#005, FIX#006.
+- **Team-wide escalation budget** (`escalationBudget`): more than N escalations in a run means the plan is wrong — the whole run goes to the human instead of `fix-missing-prerequisite-2`, `-3`, `-4`.
 - **Poison-pill tickets**: a ticket that fails `attemptRetries` times goes permanently `blocked` and requires the human — no infinite fix-loop.
 - **Dispatch concurrency cap** (`maxOpenAttempts`) so a bad scheduler decision can't stampede all slots at once.
 
@@ -473,7 +473,7 @@ Made during planning; binding unless reopened explicitly:
 5. **Charter re-injection + audit hash.** The charter is re-injected at every run start; its hash is written to the audit log per run — "what rules was the PM under?" always has an answer.
 6. **v1 scope: one repo, one user, Linux.** No multi-repo, no shared servers, no Windows in the failure matrix until v1 is proven.
 7. **`run --dry-run`: scheduler-only execution** against a staged graph — shows what would run, when, in which slot. Doubles as the inspection view behind the approval gate. Nearly free (the scheduler is already model-free).
-8. **One worked example ships with the plugin** (tiny demo repo + scripted scenario including the FIX#003 escalation). For a tool whose pitch is "readable orchestration", the demo is the pitch.
+8. **One worked example ships with the plugin** (tiny demo repo + scripted scenario including the fix-cookie-parser escalation). For a tool whose pitch is "readable orchestration", the demo is the pitch.
 9. **Dashboard stays CLI-first**; the in-opencode TUI sidebar remains optional and is built only if the P4 week proves the alt-tabbing pain.
 10. **Shell discipline**: shells translate; they never decide. Any logic that tempts a move into a shell is misplaced and goes into the core.
 11. **Provider failure handling + cost-based budgets.** Transient provider errors (429/5xx/timeout) retry the attempt with exponential backoff (attempt_id unchanged, one board `finding` per backoff so the dashboard shows *why* nothing moved — silent retries look identical to hangs). A per-provider circuit breaker trips after N consecutive failures: that route's tickets go `blocked` ("provider down"), the scheduler routes around via other slots' models when possible, and the human is notified once. Guards budget in **USD** (provider price table in agency config), not raw tokens — token counts stay as secondary display. This closes the last unhandled failure class: not agent misbehavior (§8.2) but provider misbehavior.

@@ -102,10 +102,15 @@ export class Scheduler {
     const busy = new Set(this.store.openAttempts().map((attempt) => attempt.slot));
     const skillScore = (slot: TeamSlot): number =>
       (ticket.skills ?? []).some((skill) => slot.skills.includes(skill)) ? 1 : 0;
+    // Specialized scopes (server/**) beat catch-alls (**): the catch-all leader
+    // slot must not starve scoped specialists (bug: leader claimed everything).
+    const specificity = (slot: TeamSlot): number =>
+      slot.scope.length > 0 && !slot.scope.includes("**") ? 1 : 0;
     return this.slots
       .filter((slot) => slot.scope.length === 0 || scopesOverlap(slot.scope, ticket.scope))
       .sort(
         (a, b) =>
+          specificity(b) - specificity(a) ||
           skillScore(b) - skillScore(a) ||
           Number(busy.has(a.slot)) - Number(busy.has(b.slot)),
       )[0];
@@ -223,9 +228,24 @@ export class Scheduler {
     return this.recordFailure(ticket, attempt, finding);
   }
 
+  /** Human decision: a blocked ticket re-enters the queue (blocked -> ready).
+   *  This is the recovery verb for refused merges and resolved FIX parents —
+   *  without it, blocked is a terminal dead-end requiring re-filing and a
+   *  fresh approval gate on already-approved work. */
+  unblock(ticketId: string, reason: string): Ticket {
+    const ticket = this.store.require(ticketId);
+    if (ticket.status !== "blocked") {
+      throw new AgencyError(`${ticketId} is ${ticket.status}, not blocked`);
+    }
+    if (ticket.attemptId && this.store.findAttempt(ticket.attemptId)?.status === "open") {
+      throw new AgencyError(`${ticketId} still has an open attempt; revoke it first`);
+    }
+    this.store.updateTicket(ticket.id, { attemptId: null }, { audit: false });
+    return this.store.transition(ticketId, "ready", { note: `unblocked: ${reason}` });
+  }
+
   /** Guard trip (timeout/cost): close the attempt, block the ticket, one audit event. */
-  parkAttempt(ticketId: string, attemptId: string, finding: string): Ticket {
-    const { ticket, attempt } = this.requireOpen(ticketId, attemptId);
+  parkAttempt(ticketId: string, attemptId: string, finding: string): Ticket {    const { ticket, attempt } = this.requireOpen(ticketId, attemptId);
     this.store.closeAttempt(attempt.attempt_id, "failed", finding, { audit: false });
     this.store.updateTicket(ticket.id, { attemptId: null }, { audit: false });
     return this.store.transition(ticket.id, "blocked", {
@@ -333,7 +353,8 @@ export class Scheduler {
     }
     const fix = this.store.create(
       {
-        prefix: "FIX",
+        prefix: "fix",
+        name: finding,
         title: `Fix prerequisite: ${finding}`,
         deps: [...ticket.deps],
         scope: [...ticket.scope],

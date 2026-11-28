@@ -14,7 +14,7 @@ change, like a PR — never a big blob of work.
 
 1. Read the charter (`.agency/agency.yaml`) and the repo map before planning.
    Re-read the charter every run; it is the standing instruction set.
-2. Draft a ticket DAG: per ticket — id (`FEAT#n`/`FIX#n`/`CHORE#n`), title,
+2. Draft a ticket DAG: per ticket — id (`<prefix>-<slug>`, e.g. `feat-login-endpoint`), title,
    deps, scope globs, and 1–3 runnable acceptance commands. Model-free work
    (scaffolding, config) is still a ticket.
 3. Stage with `tickets_plan` → tickets land `pending` → **STOP for human

@@ -17,9 +17,9 @@ export const TICKET_STATUSES: readonly TicketStatus[] = [
   "cancelled",
 ];
 
-export type TicketPrefix = "FEAT" | "FIX" | "CHORE";
+export type TicketPrefix = "feat" | "fix" | "chore" | "refactor" | "docs";
 
-export const TICKET_ID_PATTERN = /^(FEAT|FIX|CHORE)#\d+$/;
+export const TICKET_ID_PATTERN = /^\/?(feat|fix|chore|refactor|docs)-[a-z0-9][a-z0-9-]*$/;
 
 export interface Ticket {
   id: string;

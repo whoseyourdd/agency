@@ -4,8 +4,8 @@ import type { AgencyRuntime } from "./runtime.js";
 
 const TICKET_ID = {
   type: "string",
-  pattern: "^(FEAT|FIX|CHORE)#\\d+$",
-  description: "Ticket id such as FEAT#014, FIX#003, CHORE#005",
+  pattern: "^/?(feat|fix|chore|refactor|docs)-[a-z0-9][a-z0-9-]*$",
+  description: "Ticket id such as feat-login-endpoint, fix-cookie-parser, docs-readme",
 };
 const STRING = { type: "string" };
 const STRINGS = { type: "array", items: { type: "string" } };
@@ -16,7 +16,9 @@ function object(properties: Record<string, unknown>, required: string[] = []) {
 
 function requireTicketId(value: unknown): string {
   if (typeof value !== "string" || !TICKET_ID_PATTERN.test(value)) {
-    throw new AgencyError(`invalid ticket id ${String(value)} (expected FEAT#n, FIX#n or CHORE#n)`);
+    throw new AgencyError(
+      `invalid ticket id ${String(value)} (expected {prefix}-{slug}, prefix one of feat, fix, chore, refactor, docs)`,
+    );
   }
   return value;
 }
@@ -28,7 +30,7 @@ function json(value: unknown): { content: string } {
 const PLAN_TICKET = object(
   {
     id: TICKET_ID,
-    prefix: { type: "string", enum: ["FEAT", "FIX", "CHORE"] },
+    prefix: { type: "string", enum: ["feat", "fix", "chore", "refactor", "docs"] },
     title: { type: "string", minLength: 1 },
     deps: STRINGS,
     scope: STRINGS,
@@ -55,7 +57,19 @@ export function toolDefinitions(runtime: AgencyRuntime): ToolDefinition[] {
         runtime.noteControlSession((context as { sessionID?: string } | undefined)?.sessionID);
         if (input.approved === true) {
           const dispatched = await runtime.promote();
-          return json({ dispatched: dispatched.claimed, errors: dispatched.errors });
+          const board = runtime.statusCounts();
+          return json({
+            dispatched: dispatched.claimed,
+            errors: dispatched.errors,
+            board,
+            ...(dispatched.claimed.length === 0
+              ? {
+                  note:
+                    "nothing dispatched — no pending/ready tickets matched a free slot; " +
+                    "check `board` (pending tickets need re-approval via promote, blocked ones need tickets_unblock)",
+                }
+              : {}),
+          });
         }
         const staged = runtime.stage(input.tickets as NewTicket[]);
         return json({
@@ -70,7 +84,21 @@ export function toolDefinitions(runtime: AgencyRuntime): ToolDefinition[] {
       description: "Read tickets.yaml and print the board summary.",
       input: object({}),
       options: { namespace: "agency", codemode: true },
-      execute: async () => ({ content: runtime.statusReport() }),
+      execute: async (input, context) => {
+        runtime.noteControlSession((context as { sessionID?: string } | undefined)?.sessionID);
+        return { content: runtime.statusReport() };
+      },
+    },
+    {
+      name: "tickets_unblock",
+      description:
+        "Captain tool: return a blocked ticket to ready with a reason (recovery for refused merges / resolved FIX parents).",
+      input: object({ ticketId: STRING, reason: STRING }),
+      options: { namespace: "agency", codemode: true },
+      execute: async (input) => {
+        const ticket = runtime.scheduler.unblock(input.ticketId, input.reason || "unblocked by PM");
+        return json({ ticket: ticket.id, status: ticket.status });
+      },
     },
     {
       name: "tickets_file_fix",
@@ -85,7 +113,7 @@ export function toolDefinitions(runtime: AgencyRuntime): ToolDefinition[] {
           throw new AgencyError("tickets_file_fix needs a title");
         }
         const ticket = runtime.store.create({
-          prefix: "FIX",
+          prefix: "fix",
           title: input.title,
           parent: typeof input.parent === "string" ? requireTicketId(input.parent) : null,
           deps: Array.isArray(input.deps) ? input.deps.map(String) : [],
@@ -141,17 +169,24 @@ export function toolDefinitions(runtime: AgencyRuntime): ToolDefinition[] {
     },
     {
       name: "tickets_claim",
-      description: "Claim a ready ticket and prompt its matching slot (creating the slot session once).",
+      description:
+        "Claim a ready ticket and get its subagent dispatch package: launch the returned `agent` via your subagent tool with the returned `prompt` verbatim (the child session is the executor).",
       input: object({ ticketId: TICKET_ID, slot: STRING }, ["ticketId"]),
       options: { namespace: "agency", codemode: true },
-      execute: async (input) => {
-        const ticketId = requireTicketId(input.ticketId);
-        const sessionID = await runtime.claimAndSpawn(
-          ticketId,
+      execute: async (input, context) => {
+        runtime.noteControlSession((context as { sessionID?: string } | undefined)?.sessionID);
+        const dispatch = await runtime.claimForSubagent(
+          requireTicketId(input.ticketId),
           typeof input.slot === "string" ? input.slot : undefined,
         );
         await runtime.pump();
-        return json({ ticket: ticketId, sessionID });
+        return json({
+          ticket: dispatch.ticket.id,
+          agent: dispatch.agent,
+          attemptId: dispatch.attempt.attempt_id,
+          prompt: dispatch.prompt,
+          next: `launch your subagent tool with agent "${dispatch.agent}" and this prompt; the executor reports via tickets_report/tickets_escalate`,
+        });
       },
     },
     {

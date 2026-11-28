@@ -33,6 +33,7 @@ export function ticketPrompt(ticket: Ticket, slot: TeamSlot, attempt: Attempt): 
     ticket.acceptance.length > 0
       ? ticket.acceptance.map((command) => `- ${command}`).join("\n")
       : "- (none: report blocked instead of claiming done)";
+  const commitPrefix = /^(feat|fix|chore|refactor|docs)-/.exec(ticket.id)?.[1] ?? "chore";
 
   return `You are ${slot.slot}, an executor in this repo's dev agency.
 
@@ -52,6 +53,12 @@ Never edit files outside this scope and never fix another ticket's files.
 
 ACCEPTANCE COMMANDS — PM-authored, run them before reporting:
 ${acceptance}
+
+COMMITS — every commit message must match this pattern:
+  {prefix}: <short task-description>
+- Lowercase prefix, then a colon and one space. No ticket id in the message.
+- This ticket's prefix is "${commitPrefix}", e.g. \`${commitPrefix}: add the handler\`.
+- Keep each commit to one logical change.
 
 WORKFLOW
 1. Work only inside your ticket worktree.

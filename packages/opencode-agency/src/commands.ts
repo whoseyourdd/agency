@@ -127,7 +127,8 @@ ${BLOCKING_RULE}
 1. If ${runtime.options.stateDir}/agency.yaml is missing, tell the human to run agency-init first.
 2. Read the charter and the repo map, then draft a ticket DAG: id, title, deps, scope globs, and 1-3 runnable acceptance commands per ticket.
 3. Stage it with agency_tickets_plan. Tickets land as pending and NOTHING spawns.
-4. STOP and present the graph for human approval. Call agency_tickets_plan again with approved:true only after the human explicitly confirms in chat.`,
+4. STOP and present the graph for human approval. Call agency_tickets_plan again with approved:true only after the human explicitly confirms in chat.
+5. DISPATCH (after approval): for each ready ticket call agency_tickets_claim — it returns { agent, prompt }; launch your subagent tool with that agent id and pass the prompt VERBATIM. The child session is the executor and reports itself via agency_tickets_report / agency_tickets_escalate. Never run the ticket work in your own session; never invent the prompt.`,
         });
       },
     });

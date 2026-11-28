@@ -14,6 +14,21 @@ const dir = join(homedir(), ".config", "opencode");
 let cfgPath = join(dir, "opencode.json");
 if (!existsSync(cfgPath) && existsSync(join(dir, "opencode.jsonc"))) cfgPath = join(dir, "opencode.jsonc");
 
+const subagentAgent = (description) => ({
+  description,
+  mode: "subagent",
+  model: { providerID: "opencode-go", model: "deepseek-v4.1-flash" },
+  permissions: [
+    // executors never plan/merge/pause; network denied by default (§8.3)
+    ...["tickets_plan", "tickets_merge", "tickets_file_fix", "tickets_pause", "tickets_abort", "tickets_unblock"].map(
+      (name) => ({ action: "tool", resource: `agency_${name}`, effect: "deny" }),
+    ),
+    { action: "webfetch", resource: "*", effect: "deny" },
+    { action: "websearch", resource: "*", effect: "deny" },
+    { action: "subagent", resource: "*", effect: "deny" },
+  ],
+});
+
 const options = {
   stateDir: ".agency",
   integrationBranch: "integration",
@@ -58,6 +73,13 @@ if (existsSync(cfgPath)) {
   }
 }
 if (!Array.isArray(cfg.plugins)) cfg.plugins = [];
+// Subagent agents the PM launches per slot (child sessions, visible in the tree).
+cfg.agents = {
+  ...cfg.agents,
+  leader: subagentAgent("Agency leader: plans goals into ticket graphs and coordinates runs"),
+  backend: subagentAgent("Agency backend executor: server/** tickets (clean code, ponytail, tdd)"),
+  frontend: subagentAgent("Agency frontend executor: client/** tickets (design taste, components)"),
+};
 cfg.plugins = cfg.plugins.filter((p) => {
   const pkg = typeof p === "string" ? p : p?.package;
   return !(pkg === "opencode-agency" || pkg?.endsWith("/packages/opencode-agency"));

@@ -8,7 +8,7 @@ import {
 } from "../src/index.js";
 
 const ticket: Ticket = {
-  id: "FEAT#001",
+  id: "feat-fake",
   title: "fake",
   status: "in_progress",
   deps: [],
@@ -17,7 +17,7 @@ const ticket: Ticket = {
   parent: null,
   escalations: 0,
   assignee: "backend#1",
-  branch: "tickets/ticket-FEAT-001",
+  branch: "tickets/feat-fake",
   commits: [],
   notes: [],
 };
@@ -34,7 +34,7 @@ const ctx: ExecutorContext = { stateDir: ".agency", acceptanceCmdTimeoutSec: 300
 
 test("scripted scenarios return the expected executor results", async () => {
   const succeed = await new ScriptedExecutor("succeed").run(ticket, attempt, "/tmp/wt", ctx);
-  assert.deepEqual(succeed, { ok: true, commits: ["scripted-FEAT#001"] });
+  assert.deepEqual(succeed, { ok: true, commits: ["scripted-feat-fake"] });
 
   const fail = await new ScriptedExecutor("fail-criteria").run(ticket, attempt, "/tmp/wt", ctx);
   assert.equal(fail.ok, false);

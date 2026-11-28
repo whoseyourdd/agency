@@ -52,7 +52,7 @@ test("12-ticket DAG becomes ready in three topological waves", (t) => {
     for (let index = 0; index < 4; index++) {
       const deps = level === 0 ? [] : [...levels[level - 1]];
       const ticket = store.create({
-        prefix: "FEAT",
+        prefix: "feat",
         title: `level ${level + 1} ticket ${index + 1}`,
         deps,
       });
@@ -84,9 +84,9 @@ test("scope overlap blocks a claim; disjoint scopes claim in parallel", async (t
     { slot: "ui", provider: "p", model: "m", scope: ["src/ui/**"], skills: [] },
   ];
   const scheduler = new Scheduler(store, slots);
-  const first = ready(store, { prefix: "FEAT", title: "core 1", scope: ["src/core/**"] });
-  const overlapping = ready(store, { prefix: "FEAT", title: "core 2", scope: ["src/core/utils/**"] });
-  const disjoint = ready(store, { prefix: "FEAT", title: "ui", scope: ["src/ui/**"] });
+  const first = ready(store, { prefix: "feat", title: "core 1", scope: ["src/core/**"] });
+  const overlapping = ready(store, { prefix: "feat", title: "core 2", scope: ["src/core/utils/**"] });
+  const disjoint = ready(store, { prefix: "feat", title: "ui", scope: ["src/ui/**"] });
 
   const claimed = await scheduler.claim(first.id);
   assert.equal(claimed.ticket.assignee, "core");
@@ -106,7 +106,7 @@ test("slot pick prefers skill match over an idle generalist", async (t) => {
   ];
   const scheduler = new Scheduler(store, slots);
   const ticket = ready(store, {
-    prefix: "CHORE",
+    prefix: "chore",
     title: "migrate",
     scope: ["db/**"],
     skills: ["db-migrations"],
@@ -118,7 +118,7 @@ test("slot pick prefers skill match over an idle generalist", async (t) => {
 test("claim race: exactly one winner; stale/revoked attempt writes are rejected", async (t) => {
   const store = newStore(t);
   const scheduler = new Scheduler(store, generalSlots);
-  const ticket = ready(store, { prefix: "FIX", title: "race", scope: ["src/a/**"] });
+  const ticket = ready(store, { prefix: "fix", title: "race", scope: ["src/a/**"] });
 
   const results = await Promise.allSettled([scheduler.claim(ticket.id), scheduler.claim(ticket.id)]);
   const winners = results.filter((result) => result.status === "fulfilled");
@@ -147,9 +147,9 @@ test("claim race: exactly one winner; stale/revoked attempt writes are rejected"
 test("restart reconciliation blocks a done ticket with a missing branch and refreshes in-flight attempts", async (t) => {
   const store = newStore(t);
   const scheduler = new Scheduler(store, generalSlots);
-  const merged = ready(store, { prefix: "FEAT", title: "merged", scope: ["src/a/**"] });
+  const merged = ready(store, { prefix: "feat", title: "merged", scope: ["src/a/**"] });
   markDone(store, merged.id);
-  const inFlight = ready(store, { prefix: "FEAT", title: "flying", scope: ["src/b/**"] });
+  const inFlight = ready(store, { prefix: "feat", title: "flying", scope: ["src/b/**"] });
   const claimed = await scheduler.claim(inFlight.id);
   const staleAttempt = claimed.attempt.attempt_id;
 
@@ -174,7 +174,7 @@ test("restart reconciliation blocks a done ticket with a missing branch and refr
 test("escalation files one FIX ticket, blocks the original, and rejects the second escalation", async (t) => {
   const store = newStore(t);
   const scheduler = new Scheduler(store, generalSlots);
-  const original = ready(store, { prefix: "FEAT", title: "login", scope: ["src/auth/**"] });
+  const original = ready(store, { prefix: "feat", title: "login", scope: ["src/auth/**"] });
   const claimed = await scheduler.claim(original.id);
 
   const scripted = new ScriptedExecutor("escalate");
@@ -187,12 +187,12 @@ test("escalation files one FIX ticket, blocks the original, and rejects the seco
   assert.equal(result.ok, false);
 
   const { fix } = scheduler.escalate(original.id, claimed.attempt.attempt_id, result.finding ?? "");
-  assert.equal(fix.id, "FIX#001");
+  assert.equal(fix.id, "fix-missing-prerequisite-scripted-escalation");
   assert.equal(fix.parent, original.id);
   assert.equal(fix.status, "pending");
   assert.equal(store.get(original.id)?.status, "blocked");
   assert.equal(store.get(original.id)?.escalations, 1);
-  assert.match(store.get(original.id)?.notes.join(" ") ?? "", /FIX#001/);
+  assert.match(store.get(original.id)?.notes.join(" ") ?? "", /fix-missing-prerequisite-scripted-escalation/);
 
   // The parent FIX completes; the original re-enters the queue.
   scheduler.promote();
@@ -209,7 +209,7 @@ test("escalation files one FIX ticket, blocks the original, and rejects the seco
   );
   assert.equal(store.get(original.id)?.status, "blocked");
   assert.equal(store.get(original.id)?.escalations, 1);
-  assert.equal(store.tickets.filter((ticket) => ticket.id.startsWith("FIX#")).length, 1);
+  assert.equal(store.tickets.filter((ticket) => ticket.id.startsWith("fix-")).length, 1);
   assert.equal(scheduler.promote().unblocked.includes(original.id), false);
   assert.equal(store.get(original.id)?.status, "blocked");
 });
@@ -217,7 +217,7 @@ test("escalation files one FIX ticket, blocks the original, and rejects the seco
 test("poison-pill: repeated failures block the ticket permanently", async (t) => {
   const store = newStore(t);
   const scheduler = new Scheduler(store, generalSlots, { guards: { attemptRetries: 2 } });
-  const ticket = ready(store, { prefix: "CHORE", title: "flaky", scope: ["scripts/**"] });
+  const ticket = ready(store, { prefix: "chore", title: "flaky", scope: ["scripts/**"] });
   const scripted = new ScriptedExecutor(["fail-criteria", "fail-criteria", "succeed"]);
 
   let claimed = await scheduler.claim(ticket.id);
@@ -247,8 +247,8 @@ test("poison-pill: repeated failures block the ticket permanently", async (t) =>
 test("maxOpenAttempts caps dispatch and records a guard-trip", async (t) => {
   const store = newStore(t);
   const scheduler = new Scheduler(store, generalSlots, { guards: { maxOpenAttempts: 1 } });
-  const first = ready(store, { prefix: "FEAT", title: "one", scope: ["src/a/**"] });
-  const second = ready(store, { prefix: "FEAT", title: "two", scope: ["src/b/**"] });
+  const first = ready(store, { prefix: "feat", title: "one", scope: ["src/a/**"] });
+  const second = ready(store, { prefix: "feat", title: "two", scope: ["src/b/**"] });
 
   await scheduler.claim(first.id);
   await assert.rejects(scheduler.claim(second.id), GuardTrippedError);
@@ -261,7 +261,7 @@ test("every store/scheduler mutation appends exactly one audit event", async (t)
   const scheduler = new Scheduler(store, generalSlots);
   assert.equal(store.audit.events().length, 0);
 
-  const ticket = store.create({ prefix: "FEAT", title: "audited", scope: ["src/a/**"] });
+  const ticket = store.create({ prefix: "feat", title: "audited", scope: ["src/a/**"] });
   store.transition(ticket.id, "ready");
   const claimed = await scheduler.claim(ticket.id);
   const scripted = executor();
@@ -284,7 +284,7 @@ test("every store/scheduler mutation appends exactly one audit event", async (t)
 
 test("store rejects illegal lifecycle transitions", (t) => {
   const store = newStore(t);
-  const ticket = store.create({ prefix: "FEAT", title: "bad transition" });
+  const ticket = store.create({ prefix: "feat", title: "bad transition" });
   assert.throws(() => store.transition(ticket.id, "done"), InvalidTransitionError);
   store.transition(ticket.id, "ready");
   markDone(store, ticket.id);

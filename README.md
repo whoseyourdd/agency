@@ -9,9 +9,9 @@ the task: small scope, cheap executors, acceptance = runnable commands, and
 the git graph is the progress UI.
 
 ```
-main (integration) ──┬── tickets/ticket-FEAT-012 ── (merged)
-                     ├── tickets/ticket-FEAT-014 ── ▓ in progress
-                     └── tickets/ticket-FIX-003  ── ✓ criteria passing
+main (integration) ──┬── tickets/feat-auth-endpoint ── (merged)
+                     ├── tickets/feat-session-ui    ── ▓ in progress
+                     └── tickets/fix-cookie-parser   ── ✓ criteria passing
 ```
 
 ## Install
@@ -44,9 +44,11 @@ In any git repo with OpenCode running:
 ```
 
 Nothing spawns before you approve the ticket graph. Executors work in
-worktrees, commit to `tickets/ticket-<ID>` branches, and only the scheduler
+worktrees, commit to `tickets/<ticket-id>` branches, and only the scheduler
 merges into the integration branch — gated by the ticket's acceptance commands
-**plus** the full integration suite.
+**plus** the full integration suite. Ticket ids are `<prefix>-<slug>`
+(`feat`, `fix`, `chore`, `refactor`, `docs`); commit subjects are
+`{prefix}: <short task>` (e.g. `feat: add login endpoint`).
 
 ## What is in the box
 

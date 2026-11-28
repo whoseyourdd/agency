@@ -59,6 +59,8 @@ export interface EventHost {
 
 export interface AgencyContext {
   options: Record<string, unknown>;
+  /** The workspace the plugin instance loaded in — the repo root for all git + state. */
+  location?: { directory?: string };
   tool: { transform(callback: (editor: ToolEditor) => void): Promise<unknown> };
   command: { transform(callback: (editor: CommandEditor) => void): Promise<unknown> };
   skill: {

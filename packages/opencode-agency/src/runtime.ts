@@ -18,9 +18,10 @@ import {
   type PreFlightResult,
   type TeamSlot,
   type Ticket,
+  type Attempt,
 } from "agency-core";
 import type { AgencyContext, AgencyEvent, EventHost, SessionHost } from "./host.js";
-import { SlotRuntime } from "./slots.js";
+import { SlotRuntime, ticketPrompt } from "./slots.js";
 
 export type AutoMergeMode = "off" | "on-acceptance-tests";
 
@@ -132,6 +133,7 @@ export class AgencyRuntime {
   readonly scheduler: Scheduler;
   readonly slotsRuntime: SlotRuntime;
   readonly rosterFile: string;
+  readonly repoRoot: string;
   paused = false;
 
   /** The session driving the run: receives activity mirrors and parents executors. */
@@ -144,12 +146,16 @@ export class AgencyRuntime {
     private readonly sessionHost: SessionHost,
     private readonly eventHost: EventHost,
     raw: AgencyOptions = {},
+    locationDirectory?: string,
   ) {
     this.options = resolveAgencyOptions(raw as Record<string, unknown>);
     this.preFlightFn = raw.preFlight;
-    this.store = TicketStore.load(this.options.stateDir);
-    this.board = new Board(this.options.stateDir);
-    this.rosterFile = join(this.options.stateDir, "roster.yaml");
+    // The server's process.cwd() is NOT the repo — anchor all state and git to
+    // the workspace the plugin loaded in (fixes branch/state path drift).
+    this.repoRoot = locationDirectory ? resolve(locationDirectory) : process.cwd();
+    this.store = TicketStore.load(resolve(this.repoRoot, this.options.stateDir));
+    this.board = new Board(resolve(this.repoRoot, this.options.stateDir));
+    this.rosterFile = join(resolve(this.repoRoot, this.options.stateDir), "roster.yaml");
 
     const persisted = loadRoster(this.rosterFile);
     this.slots = (persisted ?? this.options.slots).slice(0, this.options.maxMembers);
@@ -179,7 +185,7 @@ export class AgencyRuntime {
   /** Validate the workspace + GitHub login. Blockers are questions for the human. */
   async preFlightText(): Promise<string> {
     const result = await (this.preFlightFn ?? runPreFlight)(
-      process.cwd(),
+      this.repoRoot,
       this.options.integrationBranch,
     );
     const lines = [
@@ -207,7 +213,7 @@ export class AgencyRuntime {
    *  user (blocking) first; nothing spawns into an unvalidated workspace. */
   async promote(): Promise<PumpResult> {
     const result = await (this.preFlightFn ?? runPreFlight)(
-      process.cwd(),
+      this.repoRoot,
       this.options.integrationBranch,
     );
     if (result.blockers.length > 0) {
@@ -254,6 +260,26 @@ export class AgencyRuntime {
     }
   }
 
+  /**
+   * Claim and return a subagent dispatch package: the PM session launches the
+   * executor with its own `subagent` tool (child session = visible in the
+   * session tree). The plugin itself never creates sessions — hosts only let
+   * the parent spawn children. Agent id = slot name; prompt = the whole ticket.
+   */
+  async claimForSubagent(
+    ticketId: string,
+    slotName?: string,
+  ): Promise<{ ticket: Ticket; attempt: Attempt; agent: string; prompt: string }> {
+    const { ticket, attempt } = await this.scheduler.claim(ticketId, slotName);
+    const slot = this.slots.find((s) => s.slot === attempt.slot);
+    if (!slot) {
+      this.release(ticket.id, attempt.attempt_id, "dispatch failed: slot disappeared");
+      throw new AgencyError(`slot ${attempt.slot} vanished`);
+    }
+    this.mirror(`${slot.slot} claimed ${ticket.id} (${attempt.attempt_id}) — launch via subagent tool`);
+    return { ticket, attempt, agent: slot.slot, prompt: ticketPrompt(ticket, slot, attempt) };
+  }
+
   async report(input: ReportInput): Promise<{ ticket: Ticket; merge?: MergeResult }> {
     const ticket = this.scheduler.complete(input.ticketId, input.attemptId, {
       ok: input.ok ?? true,
@@ -287,7 +313,7 @@ export class AgencyRuntime {
 
   private mergeNow(ticketId: string): Promise<MergeResult> {
     return mergeTicket(this.store, ticketId, {
-      repo: process.cwd(),
+      repo: this.repoRoot,
       integrationBranch: this.options.integrationBranch,
       acceptanceCmdTimeoutSec: this.options.guards.acceptanceCmdTimeoutSec,
       integrationTests: this.options.guards.integrationTestCommands,
@@ -361,7 +387,17 @@ export class AgencyRuntime {
       const why = ticket.status === "blocked" ? ` <- ${ticket.notes.at(-1) ?? "blocked"}` : "";
       return `${ticket.id} [${ticket.status}] ${ticket.title}${who}${why}`;
     });
-    return `tickets: ${this.store.tickets.length}${summary ? ` (${summary})` : ""}\n${lines.join("\n")}`;
+    return `BOARD ${join(this.repoRoot, this.options.stateDir, "tickets.yaml")}\ntickets: ${
+      this.store.tickets.length
+    }${summary ? ` (${summary})` : ""}\n${lines.join("\n")}`;
+  }
+
+  statusCounts(): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const ticket of this.store.tickets) {
+      counts[ticket.status] = (counts[ticket.status] ?? 0) + 1;
+    }
+    return counts;
   }
 
   startEvents(): void {
@@ -403,5 +439,5 @@ export class AgencyRuntime {
 }
 
 export function runtimeFromContext(ctx: AgencyContext): AgencyRuntime {
-  return new AgencyRuntime(ctx.session, ctx.event, ctx.options as AgencyOptions);
+  return new AgencyRuntime(ctx.session, ctx.event, ctx.options as AgencyOptions, ctx.location?.directory);
 }

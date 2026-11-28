@@ -93,14 +93,14 @@ async function workOn(
 test("three parallel disjoint tickets commit to three branches", async (t) => {
   const fixture = await makeFixture(t);
   const specs = [
-    { id: "FEAT#001", file: "src/a/a.txt", scope: "src/a/**" },
-    { id: "FEAT#002", file: "src/b/b.txt", scope: "src/b/**" },
-    { id: "FEAT#003", file: "src/c/c.txt", scope: "src/c/**" },
+    { id: "feat-a", file: "src/a/a.txt", scope: "src/a/**" },
+    { id: "feat-b", file: "src/b/b.txt", scope: "src/b/**" },
+    { id: "feat-c", file: "src/c/c.txt", scope: "src/c/**" },
   ];
   for (const spec of specs) {
     ready(fixture.store, {
       id: spec.id,
-      prefix: "FEAT",
+      prefix: "feat",
       title: spec.id,
       scope: [spec.scope],
       acceptance: [`test -f ${spec.file}`],
@@ -127,7 +127,7 @@ test("three parallel disjoint tickets commit to three branches", async (t) => {
 test("dependent ticket builds on the merged base of its dep", async (t) => {
   const fixture = await makeFixture(t);
   const dep = ready(fixture.store, {
-    prefix: "FEAT",
+    prefix: "feat",
     title: "base",
     scope: ["src/base/**"],
     acceptance: ["test -f src/base/dep.txt"],
@@ -140,7 +140,7 @@ test("dependent ticket builds on the merged base of its dep", async (t) => {
   assert.equal(existsSync(join(fixture.repo, "src/base/dep.txt")), false);
 
   const child = ready(fixture.store, {
-    prefix: "FEAT",
+    prefix: "feat",
     title: "child",
     deps: [dep.id],
     scope: ["src/child/**"],
@@ -173,7 +173,7 @@ test("semantic break: integration suite failure reverts the merge and blocks the
   };
 
   const first = ready(fixture.store, {
-    prefix: "FEAT",
+    prefix: "feat",
     title: "a",
     scope: ["src/a/**"],
     acceptance: ["test -f src/a/a.txt"],
@@ -185,7 +185,7 @@ test("semantic break: integration suite failure reverts the merge and blocks the
   assert.equal(fixture.store.get(first.id)?.status, "done");
 
   const second = ready(fixture.store, {
-    prefix: "FEAT",
+    prefix: "feat",
     title: "b",
     scope: ["src/b/**"],
     acceptance: ["test -f src/b/b.txt"],
@@ -206,7 +206,7 @@ test("semantic break: integration suite failure reverts the merge and blocks the
 test("mid-flight escalation files a FIX with parent and re-enters the original when done", async (t) => {
   const fixture = await makeFixture(t);
   const original = ready(fixture.store, {
-    prefix: "FEAT",
+    prefix: "feat",
     title: "login",
     scope: ["src/auth/**"],
     acceptance: ["true"],
@@ -249,7 +249,7 @@ test("mid-flight escalation files a FIX with parent and re-enters the original w
 test("out-of-scope hunk rejects the merge and blocks the ticket", async (t) => {
   const fixture = await makeFixture(t);
   const ticket = ready(fixture.store, {
-    prefix: "FEAT",
+    prefix: "feat",
     title: "sneaky",
     scope: ["src/a/**"],
     acceptance: ["true"],
@@ -294,20 +294,20 @@ test("board enforces the 2000-char cap, scrubs secrets, and appends", async (t) 
   const fixture = await makeFixture(t);
   assert.throws(
     () =>
-      fixture.board.post("FEAT#001", {
+      fixture.board.post("feat-board", {
         slot: "dev",
         kind: "finding",
         text: "x".repeat(2001),
-        refs: ["FEAT#001"],
+        refs: ["feat-board"],
       }),
     /2000/,
   );
 
-  const posted = fixture.board.post("FEAT#001", {
+  const posted = fixture.board.post("feat-board", {
     slot: "dev",
     kind: "finding",
     text: "leaked ghp_0123456789abcdefghijABCDEFGHIJ",
-    refs: ["FEAT#001"],
+    refs: ["feat-board"],
   });
   assert.doesNotMatch(posted.text, /ghp_/);
   assert.match(posted.text, /\[REDACTED:github-token\]/);
@@ -316,9 +316,9 @@ test("board enforces the 2000-char cap, scrubs secrets, and appends", async (t) 
     slot: "dev",
     kind: "decision",
     text: "ship it",
-    refs: ["FEAT#001"],
+    refs: ["feat-board"],
   });
-  assert.equal(fixture.board.read("FEAT#001").length, 1);
+  assert.equal(fixture.board.read("feat-board").length, 1);
   assert.equal(fixture.board.read("team").length, 1);
-  assert.deepEqual(fixture.board.threads().sort(), ["FEAT#001", "team"]);
+  assert.deepEqual(fixture.board.threads().sort(), ["feat-board", "team"]);
 });

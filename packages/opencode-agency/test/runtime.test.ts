@@ -115,12 +115,12 @@ const DEV_SLOT = {
   persona: "Senior backend engineer. Blunt: one line + file:line evidence.",
 };
 
-test("registers all 13 coordination tools and 5 agency commands", async (t) => {
+test("registers all 14 coordination tools and 5 agency commands", async (t) => {
   const fixture = makeHost(t, { slots: [DEV_SLOT] });
   const runtime = await setupAgency(fixture.ctx);
   t.after(() => runtime.stop());
 
-  assert.equal(fixture.tools.size, 13);
+  assert.equal(fixture.tools.size, 14);
   assert.deepEqual(
     [...fixture.tools.keys()].sort(),
     [
@@ -136,6 +136,7 @@ test("registers all 13 coordination tools and 5 agency commands", async (t) => {
       "tickets_plan",
       "tickets_report",
       "tickets_status",
+      "tickets_unblock",
       "tickets_update",
     ].sort(),
   );
@@ -180,7 +181,7 @@ test("executor prompt carries persona, scope, acceptance commands and the untrus
 
   runtime.stage([
     {
-      id: "FEAT#001",
+      id: "feat-add-login-endpoint",
       title: "Add login endpoint",
       scope: ["src/auth/**"],
       acceptance: ["pnpm test tests/auth/login.test.ts"],
@@ -204,16 +205,16 @@ test("a slot reuses its stored sessionID on the next ticket", async (t) => {
   t.after(() => runtime.stop());
 
   runtime.stage([
-    { id: "FEAT#001", title: "First", scope: ["src/a/**"], acceptance: ["pnpm test a"] },
+    { id: "feat-first", title: "First", scope: ["src/a/**"], acceptance: ["pnpm test a"] },
   ]);
   await runtime.promote();
   assert.equal(fixture.sessions.length, 1);
 
-  const attemptId = runtime.store.require("FEAT#001").attemptId!;
-  await runtime.report({ ticketId: "FEAT#001", attemptId, commits: ["abc123"] });
+  const attemptId = runtime.store.require("feat-first").attemptId!;
+  await runtime.report({ ticketId: "feat-first", attemptId, commits: ["abc123"] });
 
   runtime.stage([
-    { id: "FEAT#002", title: "Second", scope: ["src/b/**"], acceptance: ["pnpm test b"] },
+    { id: "feat-second", title: "Second", scope: ["src/b/**"], acceptance: ["pnpm test b"] },
   ]);
   await runtime.promote();
 
@@ -231,11 +232,11 @@ test("an unresolved slot model errors and blocks the ticket instead of spawning"
   t.after(() => runtime.stop());
 
   runtime.stage([
-    { id: "FEAT#001", title: "No model", scope: ["src/a/**"], acceptance: ["pnpm test a"] },
+    { id: "feat-no-model", title: "No model", scope: ["src/a/**"], acceptance: ["pnpm test a"] },
   ]);
   runtime.scheduler.promote();
 
-  await assert.rejects(runtime.claimAndSpawn("FEAT#001"), /pinned provider\/model/);
+  await assert.rejects(runtime.claimAndSpawn("feat-no-model"), /pinned provider\/model/);
   assert.equal(fixture.sessions.length, 0);
-  assert.equal(runtime.store.require("FEAT#001").status, "blocked");
+  assert.equal(runtime.store.require("feat-no-model").status, "blocked");
 });
