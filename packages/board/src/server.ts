@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -24,7 +25,7 @@ const CONTENT_TYPES: Record<string, string> = {
 };
 
 export interface BoardServerOptions {
-  /** Repository the state and git graph are read from. Defaults to cwd. */
+  /** Repository the state and git graph are read from. Defaults to the git root containing cwd. */
   repoRoot?: string;
   /** Defaults to `.agency`, resolved against `repoRoot`. */
   stateDir?: string;
@@ -42,8 +43,22 @@ export interface RunningBoard {
   close: () => Promise<void>;
 }
 
+/** Git root containing `startDir`; falls back to `startDir` outside a repository. */
+export function resolveRepoRoot(startDir: string = process.cwd()): string {
+  const directory = resolve(startDir);
+  try {
+    const root = execFileSync("git", ["-C", directory, "rev-parse", "--show-toplevel"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return root ? resolve(root) : directory;
+  } catch {
+    return directory;
+  }
+}
+
 export function createBoardServer(options: BoardServerOptions = {}): Server {
-  const repoRoot = resolve(options.repoRoot ?? process.cwd());
+  const repoRoot = options.repoRoot ? resolve(options.repoRoot) : resolveRepoRoot();
   const stateDir = options.stateDir ?? ".agency";
   const staticDir = resolve(options.staticDir ?? fileURLToPath(new URL("../public", import.meta.url)));
   const sessions = new BoardSessions({ baseUrl: options.opencodeUrl, directory: repoRoot });
