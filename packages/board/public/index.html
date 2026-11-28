@@ -19,7 +19,7 @@
           <div class="progress" id="run-progress" role="progressbar" aria-label="Run progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
             <div class="progress__fill" id="run-progress-fill" style="width: 0%"></div>
           </div>
-          <span class="mono topbar__percent" id="run-progress-label">0%</span>
+          <span class="mono topbar__percent" id="run-progress-label">0/0 tickets</span>
         </div>
         <div class="topbar__meta">
           <span class="summary" id="board-summary">Reading state…</span>
@@ -34,6 +34,15 @@
         <details class="panel panel--tickets" open>
           <summary class="panel__header">
             <h2 id="tickets-title">Tickets <span class="panel__count" data-count="tickets">—</span></h2>
+            <select class="input panel__select" id="ticket-filter" data-ticket-filter aria-label="Filter tickets">
+              <option value="all">All tickets</option>
+              <option value="feat">feat</option>
+              <option value="fix">fix</option>
+              <option value="chore">chore</option>
+              <option value="docs">docs</option>
+              <option value="refactor">refactor</option>
+              <option value="current">Current run</option>
+            </select>
           </summary>
           <div class="widget" id="tickets" data-widget="tickets"></div>
         </details>

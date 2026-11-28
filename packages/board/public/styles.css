@@ -334,6 +334,22 @@ body {
   text-transform: none;
 }
 
+.panel__select {
+  flex: none;
+  width: auto;
+  max-width: 9rem;
+  padding: 0 var(--space-1);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.panel__select:hover {
+  border-color: var(--muted);
+  color: var(--ink);
+}
+
 .widget {
   padding: var(--space-3);
   overflow: auto;
