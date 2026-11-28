@@ -20,6 +20,7 @@ const CAPTAIN_TOOLS = [
   "tickets_cancel",
   "tickets_pause",
   "tickets_abort",
+  "tickets_archive",
 ];
 
 const NETWORK_TOOLS = ["webfetch", "websearch", "fetch"];

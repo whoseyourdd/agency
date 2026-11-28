@@ -170,18 +170,19 @@ const DEV_SLOT = {
   persona: "Senior backend engineer. Blunt: one line + file:line evidence.",
 };
 
-test("registers all 14 coordination tools and 5 agency commands", async (t) => {
+test("registers all 15 coordination tools and 5 agency commands", async (t) => {
   const fixture = makeHost(t, { slots: [DEV_SLOT] });
   const runtime = await setupAgency(fixture.ctx);
   t.after(() => runtime.stop());
 
-  assert.equal(fixture.tools.size, 14);
+  assert.equal(fixture.tools.size, 15);
   assert.deepEqual(
     [...fixture.tools.keys()].sort(),
     [
       "board_post",
       "board_read",
       "tickets_abort",
+      "tickets_archive",
       "tickets_cancel",
       "tickets_claim",
       "tickets_escalate",
@@ -199,6 +200,47 @@ test("registers all 14 coordination tools and 5 agency commands", async (t) => {
     [...fixture.commands.keys()].sort(),
     ["agency-board", "agency-fire", "agency-hire", "agency-init", "agency-init-monorepo", "agency-run", "agency-status"],
   );
+});
+
+test("tickets_archive snapshots finished work, keeps board history, and a fresh run dispatches", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT] });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  runtime.store.create({ id: "feat-done", title: "Done", status: "done" });
+  runtime.store.create({ id: "chore-closed", title: "Closed", status: "cancelled" });
+  runtime.board.post("team", { slot: "pm", kind: "decision", text: "run one closed", refs: ["feat-done"] });
+
+  const archive = fixture.tools.get("tickets_archive")!;
+  const archived = JSON.parse((await archive.execute({ runId: "run-one" }, {})).content) as {
+    runId: string;
+    path: string;
+    tickets: number;
+    attempts: number;
+  };
+  assert.equal(archived.runId, "run-one");
+  assert.equal(archived.path, join(fixture.stateDir, "runs", "run-one", "tickets.yaml"));
+  assert.deepEqual({ tickets: archived.tickets, attempts: archived.attempts }, { tickets: 2, attempts: 0 });
+  assert.ok(existsSync(archived.path));
+  assert.deepEqual(runtime.store.tickets, []);
+
+  // Board detail on the emptied store still renders and the thread history survives.
+  const detail = runtime.boardDetail(10);
+  assert.match(detail, /run one closed/);
+  assert.doesNotMatch(detail, /feat-done \[done\]/);
+
+  // Open work cannot be archived silently...
+  runtime.stage([{ id: "feat-open", title: "Open", scope: ["src/a/**"], acceptance: ["true"] }]);
+  await assert.rejects(archive.execute({}, {}), /not terminal/);
+  assert.equal(runtime.store.require("feat-open").status, "pending");
+
+  // ...unless forced, after which a brand-new graph stages and dispatches normally.
+  const forced = JSON.parse((await archive.execute({ runId: "run-forced", force: "true" }, {})).content);
+  assert.equal(forced.tickets, 1);
+  runtime.stage([{ id: "feat-fresh", title: "Fresh", scope: ["src/b/**"], acceptance: ["true"] }]);
+  await runtime.promote();
+  assert.equal(runtime.store.require("feat-fresh").status, "in_progress");
+  assert.equal(fixture.sessions.length, 1);
 });
 
 test("approval gate: staging keeps tickets pending and spawns nothing until promote", async (t) => {

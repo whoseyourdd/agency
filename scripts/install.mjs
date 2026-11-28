@@ -20,7 +20,7 @@ const subagentAgent = (description) => ({
   model: { providerID: "opencode-go", model: "deepseek-v4.1-flash" },
   permissions: [
     // executors never plan/merge/pause; network denied by default (§8.3)
-    ...["tickets_plan", "tickets_merge", "tickets_file_fix", "tickets_pause", "tickets_abort", "tickets_unblock"].map(
+    ...["tickets_plan", "tickets_merge", "tickets_file_fix", "tickets_pause", "tickets_abort", "tickets_unblock", "tickets_archive"].map(
       (name) => ({ action: "tool", resource: `agency_${name}`, effect: "deny" }),
     ),
     { action: "webfetch", resource: "*", effect: "deny" },

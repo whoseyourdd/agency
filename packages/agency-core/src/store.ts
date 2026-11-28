@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { AuditLog, type AuditEventType } from "./audit.js";
 import { LockHeldError, StateLock } from "./lock.js";
@@ -70,7 +70,29 @@ export interface UpdateOptions {
   audit?: boolean;
 }
 
-interface StoreFile {
+export interface ArchiveRunOptions {
+  /** Directory name under <stateDir>/runs; defaults to run-<yyyyMMDD-HHmmss>. */
+  runId?: string;
+  /** Archive even when tickets are still pending/ready/in_progress/review/blocked. */
+  force?: boolean;
+  /** Clock for the default run id (tests). */
+  now?: Date;
+}
+
+export interface ArchivedRun {
+  runId: string;
+  path: string;
+  tickets: number;
+  attempts: number;
+}
+
+const RUN_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function defaultRunId(now: Date): string {
+  return `run-${now.toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-")}`;
+}
+
+export interface StoreFile {
   version: number;
   tickets: Ticket[];
   attempts: Attempt[];
@@ -118,7 +140,7 @@ export class TicketStore {
     }
   }
 
-  save(): void {
+  save(opts: { absorb?: boolean } = {}): void {
     mkdirSync(this.stateDir, { recursive: true });
     try {
       this.lock.acquire();
@@ -129,12 +151,20 @@ export class TicketStore {
       throw error;
     }
     try {
-      this.absorbDiskState();
+      if (opts.absorb !== false) this.absorbDiskState();
       const data: StoreFile = { version: 1, tickets: this.tickets, attempts: this.attempts };
       writeFileSync(this.ticketsFile, stringifyYaml(data));
     } finally {
       this.lock.release();
     }
+  }
+
+  /** Empty the board after the finished run is safely archived. */
+  reset(): void {
+    this.tickets = [];
+    this.attempts = [];
+    // Skip absorbDiskState or the just-archived state comes straight back.
+    this.save({ absorb: false });
   }
 
   /**
@@ -303,4 +333,39 @@ export class TicketStore {
     }
     return attempt;
   }
+}
+
+/**
+ * Snapshot the finished run to <stateDir>/runs/<runId>/tickets.yaml, then reset
+ * the board. History stays in git and the audit log, so the PM reads only the
+ * current run. Open work must not vanish silently: refuse unless every ticket
+ * is done/cancelled, or opts.force.
+ */
+export function archiveRun(store: TicketStore, opts: ArchiveRunOptions = {}): ArchivedRun {
+  const runId = opts.runId ?? defaultRunId(opts.now ?? new Date());
+  if (!RUN_ID_PATTERN.test(runId)) throw new AgencyError(`invalid run id ${runId}`);
+  const open = store.tickets.filter(
+    (ticket) => ticket.status !== "done" && ticket.status !== "cancelled",
+  );
+  if (open.length > 0 && !opts.force) {
+    throw new AgencyError(
+      `cannot archive run ${runId}: ${open.length} ticket(s) not terminal (` +
+        `${open.map((ticket) => `${ticket.id}=${ticket.status}`).join(", ")}); ` +
+        "finish or cancel them, or pass force",
+    );
+  }
+  const path = join(store.stateDir, "runs", runId, "tickets.yaml");
+  const tickets = store.tickets.length;
+  const attempts = store.attempts.length;
+  mkdirSync(dirname(path), { recursive: true });
+  // shortcut: snapshot and reset are two writes, not one locked cycle; a writer
+  // landing between them would append to the archived run.
+  writeFileSync(path, stringifyYaml({ version: 1, tickets: store.tickets, attempts: store.attempts }));
+  store.reset();
+  store.audit.append({
+    type: "update",
+    note: `run ${runId} archived: ${tickets} tickets, ${attempts} attempts -> ${path}`,
+    refs: [path],
+  });
+  return { runId, path, tickets, attempts };
 }

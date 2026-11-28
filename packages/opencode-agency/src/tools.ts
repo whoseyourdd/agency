@@ -1,4 +1,4 @@
-import { AgencyError, TICKET_ID_PATTERN, type NewTicket } from "agency-core";
+import { AgencyError, TICKET_ID_PATTERN, archiveRun, type NewTicket } from "agency-core";
 import type { AgencyContext, ToolDefinition, ToolEditor } from "./host.js";
 import type { AgencyRuntime } from "./runtime.js";
 
@@ -166,6 +166,23 @@ export function toolDefinitions(runtime: AgencyRuntime): ToolDefinition[] {
       input: object({}),
       options: { namespace: "agency", codemode: true },
       execute: async () => json({ parked: await runtime.abort(), paused: true }),
+    },
+    {
+      name: "tickets_archive",
+      description:
+        "Archive the finished run: copy every ticket/attempt to .agency/runs/<runId>/tickets.yaml, then reset tickets.yaml to empty so the PM reads only the current run. Refuses while any ticket is pending/ready/in_progress/review/blocked; force:\"true\" overrides. After archive nothing dispatches until a new graph is staged with tickets_plan.",
+      input: object({
+        runId: STRING,
+        force: { type: "string", enum: ["true", "false"] },
+      }),
+      options: { namespace: "agency", codemode: true },
+      execute: async (input) => {
+        const archived = archiveRun(runtime.store, {
+          runId: typeof input.runId === "string" && input.runId.trim() ? input.runId.trim() : undefined,
+          force: input.force === "true",
+        });
+        return json(archived);
+      },
     },
     {
       name: "tickets_claim",
