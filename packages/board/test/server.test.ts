@@ -110,3 +110,11 @@ test("unknown paths and API routes return 404", async () => {
   assert.equal((await fetch(`${base}/missing.js`)).status, 404);
   assert.equal((await fetch(`${base}/api/nope`)).status, 404);
 });
+
+test("static serving refuses paths that escape the public directory", async () => {
+  const { base, root } = await serve();
+  writeFileSync(join(root, "secret.txt"), "do not serve");
+  const escaped = await fetch(`${base}/..%2fsecret.txt`);
+  assert.equal(escaped.status, 404);
+  assert.doesNotMatch(await escaped.text(), /do not serve/);
+});
