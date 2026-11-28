@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { runAcceptance, type AcceptanceResult } from "./acceptance.js";
 import {
   abortMerge,
@@ -9,6 +10,7 @@ import {
   revParse,
 } from "./git.js";
 import { DEFAULT_GUARDS } from "./guards.js";
+import { LockHeldError, StateLock } from "./lock.js";
 import type { TicketStore } from "./store.js";
 import { AgencyError, type Ticket } from "./types.js";
 
@@ -74,7 +76,9 @@ function block(store: TicketStore, ticketId: string, finding: string): Ticket {
 /**
  * Merge the ticket branch into integration and run the ticket criteria plus the
  * full integration suite on the merged tree (§4.3). Any failure is reverted
- * atomically and the ticket returns blocked with the failure detail.
+ * atomically and the ticket returns blocked with the failure detail. A second
+ * merge holds its own lock, so two drivers never rewrite the integration tree at
+ * once.
  */
 export async function mergeTicket(
   store: TicketStore,
@@ -85,6 +89,35 @@ export async function mergeTicket(
   if (ticket.status !== "review") {
     throw new AgencyError(`${ticketId} is ${ticket.status}, not review`);
   }
+
+  const lock = new StateLock(join(store.stateDir, "merge.lock"));
+  try {
+    lock.acquire();
+  } catch (error) {
+    if (!(error instanceof LockHeldError)) throw error;
+    const finding = `merge refused: ${error.message}`;
+    return { ok: false, ticket: block(store, ticketId, finding), finding };
+  }
+
+  // A merge owns the working tree for the whole gate, so keep the heartbeat
+  // live; a crash still leaves a lock that goes stale after staleAfterSec.
+  // This is a separate file from state.lock so ticket writes stay available.
+  const beat = setInterval(() => lock.heartbeat(), Math.max(1_000, (lock.staleAfterSec * 1_000) / 3));
+  beat.unref();
+  try {
+    return await mergeLocked(store, ticket, options);
+  } finally {
+    clearInterval(beat);
+    lock.release();
+  }
+}
+
+async function mergeLocked(
+  store: TicketStore,
+  ticket: Ticket,
+  options: MergeOptions,
+): Promise<MergeResult> {
+  const ticketId = ticket.id;
   const integration = options.integrationBranch ?? "integration";
   const branch = ticket.branch;
 
