@@ -1,6 +1,6 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setupAgency } from "../src/index.js";
@@ -225,6 +225,46 @@ test("executor prompt inlines skill procedures only for tickets that name them",
   ]);
   await runtime.promote();
   assert.doesNotMatch(fixture.prompts[1].text, /SKILLS — follow these procedures/);
+});
+
+test("reload: external roster.yaml and tickets.yaml edits take effect on next promote", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT] });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  const externalTicket = [
+    "version: 1",
+    "tickets:",
+    "  - id: feat-external",
+    "    title: External ticket",
+    "    status: pending",
+    "    deps: []",
+    "    scope: []",
+    "    acceptance: []",
+    "    branch: tickets/feat-external",
+    "    commits: []",
+    "    notes: []",
+    "attempts: []",
+  ].join("\n");
+  const externalRoster = [
+    "version: 1",
+    "slots:",
+    "  - slot: worker",
+    "    provider: opencode-go",
+    "    model: deepseek-v4.1-flash",
+    "    scope: []",
+    "    skills: []",
+    "    persona: External worker persona.",
+  ].join("\n");
+  writeFileSync(join(mkdirSync(fixture.stateDir, { recursive: true }), "tickets.yaml"), externalTicket + "\n");
+  writeFileSync(join(fixture.stateDir, "roster.yaml"), externalRoster + "\n");
+
+  await runtime.promote();
+
+  assert.equal(fixture.prompts.length, 1);
+  const text = fixture.prompts[0].text;
+  assert.match(text, /External ticket/);
+  assert.match(text, /External worker persona\./);
 });
 
 test("a slot reuses its stored sessionID on the next ticket", async (t) => {

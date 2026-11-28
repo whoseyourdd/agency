@@ -127,11 +127,11 @@ export interface PumpResult {
 
 export class AgencyRuntime {
   readonly options: ResolvedAgencyOptions;
-  readonly slots: TeamSlot[];
+  slots: TeamSlot[];
   readonly store: TicketStore;
   readonly board: Board;
-  readonly scheduler: Scheduler;
-  readonly slotsRuntime: SlotRuntime;
+  scheduler: Scheduler;
+  slotsRuntime: SlotRuntime;
   readonly rosterFile: string;
   readonly repoRoot: string;
   paused = false;
@@ -164,6 +164,22 @@ export class AgencyRuntime {
   }
 
   private preFlightFn?: (dir: string, integrationBranch: string) => Promise<PreFlightResult>;
+
+  /** Reload persisted state (roster.yaml + tickets.yaml) so external edits and
+   *  hires/fires take effect on the next stage/promote without a session restart.
+   *  Quiesce: skipped while any attempt is open — never re-slot or re-load an
+   *  in-flight run (§5.1). Reconciliation still diffs branches on restart. */
+  private reloadPersisted(): void {
+    if (this.store.openAttempts().length > 0) return;
+    const persisted = loadRoster(this.rosterFile);
+    const rosterChanged = !!persisted && JSON.stringify(persisted) !== JSON.stringify(this.slots);
+    if (rosterChanged) this.slots = persisted.slice(0, this.options.maxMembers);
+    this.store.load(); // scheduler holds this same store instance, mutated in place
+    if (!rosterChanged) return;
+    this.scheduler = new Scheduler(this.store, this.slots, { guards: this.options.guards });
+    this.slotsRuntime = new SlotRuntime(this.sessionHost, this.slots, (text) => void this.mirror(text));
+    this.slotsRuntime.setParentSession(this.controlSessionID);
+  }
 
   /** Remember the PM session so executor activity is mirrored into it. */
   noteControlSession(sessionID: string | undefined): void {
@@ -199,6 +215,7 @@ export class AgencyRuntime {
 
   /** Stage a PM-drafted graph as pending: nothing is spawned until promote(). */
   stage(tickets: NewTicket[]): Ticket[] {
+    this.reloadPersisted();
     if (!Array.isArray(tickets) || tickets.length === 0) {
       throw new AgencyError("tickets_plan needs at least one ticket");
     }
@@ -212,6 +229,7 @@ export class AgencyRuntime {
    *  Refuses while preflight has unresolved blockers — the PM must ask the
    *  user (blocking) first; nothing spawns into an unvalidated workspace. */
   async promote(): Promise<PumpResult> {
+    this.reloadPersisted();
     const result = await (this.preFlightFn ?? runPreFlight)(
       this.repoRoot,
       this.options.integrationBranch,
