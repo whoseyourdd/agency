@@ -15,6 +15,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@opencode-ai/sdk": "^1.19.6",
     "agency-core": "*"
   }
 }
