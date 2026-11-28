@@ -174,6 +174,21 @@ test("approval gate: staging keeps tickets pending and spawns nothing until prom
   assert.equal(runtime.store.tickets[1].status, "ready");
 });
 
+test("agency-run dispatches by session; tickets_claim is documented as the manual fallback", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT] });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  const run = fixture.commands.get("agency-run")!;
+  await run.execute({ sessionID: "pm", prompt: { text: "add login" }, delivery: undefined });
+
+  const text = fixture.prompts[0].text;
+  assert.doesNotMatch(text, /launch your subagent tool/);
+  assert.match(text, /server auto-dispatches/);
+  assert.match(text, /headless\/manual fallback/i);
+  assert.match(text, /agency_tickets_status/);
+});
+
 test("executor prompt carries persona, scope, acceptance commands and the untrusted-content rule", async (t) => {
   const fixture = makeHost(t, { slots: [DEV_SLOT] });
   const runtime = await setupAgency(fixture.ctx);
