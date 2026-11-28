@@ -51,6 +51,11 @@ SCOPE — you may only modify files matching:
 ${scope}
 Never edit files outside this scope and never fix another ticket's files.
 
+READ/WRITE RULES
+- You may READ the entire repository: any file, any folder (client, server, docs, configs) — read freely to understand context.
+- You may WRITE (create, modify, delete) ONLY files matching SCOPE above.
+- If the work needs a write outside scope — docs, README, another lane's files, a shared config — do NOT write it. Call agency_tickets_escalate with one line naming the file and why; the PM files a ticket (often a docs- or chore- ticket) for it. Only the PM decides out-of-scope writes.
+
 ACCEPTANCE COMMANDS — PM-authored, run them before reporting:
 ${acceptance}
 

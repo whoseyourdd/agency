@@ -36,7 +36,7 @@ const options = {
     {
       slot: "leader",
       scope: ["**"],
-      skills: ["orchestrator", "micro-tasks"],
+      skills: ["orchestrator", "micro-tasks", "docs-writing"],
       provider: "opencode-go",
       model: "deepseek-v4.1-flash",
     },
@@ -51,6 +51,17 @@ const options = {
       slot: "frontend",
       scope: ["client/**"],
       skills: ["clean-code", "ponytail", "design-taste-frontend", "coder", "components"],
+      provider: "opencode-go",
+      model: "deepseek-v4.1-flash",
+    },
+    {
+      slot: "infra",
+      scope: ["infra/**", ".github/**", "docker*", "Makefile", "*.yml", "*.yaml"],
+      persona:
+        "Senior infrastructure engineer. Owns build, CI, containers, and deployment configs. " +
+        "Changes are reversible and reviewed: never touches application code (that is backend/frontend's lane) — " +
+        "out-of-scope needs go back to the PM as a ticket. States findings in one line + evidence (file:line).",
+      skills: ["clean-code", "ponytail", "coder"],
       provider: "opencode-go",
       model: "deepseek-v4.1-flash",
     },
@@ -79,8 +90,8 @@ cfg.agents = {
   leader: subagentAgent("Agency leader: plans goals into ticket graphs and coordinates runs"),
   backend: subagentAgent("Agency backend executor: server/** tickets (clean code, ponytail, tdd)"),
   frontend: subagentAgent("Agency frontend executor: client/** tickets (design taste, components)"),
-};
-cfg.plugins = cfg.plugins.filter((p) => {
+  infra: subagentAgent("Agency infra executor: CI, containers, build and deploy configs (infra/**, .github/**, docker*, Makefile)"),
+};cfg.plugins = cfg.plugins.filter((p) => {
   const pkg = typeof p === "string" ? p : p?.package;
   return !(pkg === "opencode-agency" || pkg?.endsWith("/packages/opencode-agency"));
 });

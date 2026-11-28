@@ -66,7 +66,7 @@ Human input: ${prompt.text.trim() || "(none)"}`,
           {
             slot: "leader",
             scope: ["**"],
-            skills: ["orchestrator", "micro-tasks"],
+            skills: ["orchestrator", "micro-tasks", "docs-writing"],
             provider: "opencode-go",
             model: "deepseek-v4.1-flash",
           },
@@ -81,6 +81,17 @@ Human input: ${prompt.text.trim() || "(none)"}`,
             slot: "frontend",
             scope: ["client/**"],
             skills: ["clean-code", "ponytail", "design-taste-frontend", "coder", "components"],
+            provider: "opencode-go",
+            model: "deepseek-v4.1-flash",
+          },
+          {
+            slot: "infra",
+            scope: ["infra/**", ".github/**", "docker*", "Makefile", "*.yml", "*.yaml"],
+            persona:
+              "Senior infrastructure engineer. Owns build, CI, containers, and deployment configs. " +
+              "Changes are reversible and reviewed: never touches application code (that is backend/frontend's lane) — " +
+              "out-of-scope needs go back to the PM as a ticket. States findings in one line + evidence (file:line).",
+            skills: ["clean-code", "ponytail", "coder"],
             provider: "opencode-go",
             model: "deepseek-v4.1-flash",
           },
