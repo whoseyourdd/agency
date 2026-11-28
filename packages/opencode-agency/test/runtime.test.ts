@@ -16,6 +16,8 @@ import type {
 type CommandDefinition = Parameters<CommandEditor["add"]>[0];
 
 interface Fixture {
+  /** Temporary workspace the runtime is anchored to. */
+  root: string;
   ctx: AgencyContext;
   tools: Map<string, ToolDefinition>;
   commands: Map<string, CommandDefinition>;
@@ -48,6 +50,7 @@ function makeHost(t: TestContext, options: Record<string, unknown> = {}): Fixtur
   let counter = 0;
 
   const ctx: AgencyContext = {
+    location: { directory: root },
     options: {
       stateDir,
       preFlight: async () => ({
@@ -114,7 +117,7 @@ function makeHost(t: TestContext, options: Record<string, unknown> = {}): Fixtur
     },
   };
 
-  return { ctx, tools, commands, sessions, switches, updates, prompts, synthetics, stateDir };
+  return { root, ctx, tools, commands, sessions, switches, updates, prompts, synthetics, stateDir };
 }
 
 function deferred<T>() {
@@ -511,5 +514,75 @@ test("a pump waits for a queued reload instead of dispatching stale state", asyn
   assert.equal(runtime.store.require("feat-reloaded").status, "in_progress");
   assert.equal(fixture.sessions.length, 1);
   assert.equal(fixture.prompts.length, 1);
+});
+
+async function initPrompt(fixture: Fixture): Promise<string> {
+  const init = fixture.commands.get("agency-init")!;
+  await init.execute({ sessionID: "pm", prompt: { text: "" }, delivery: undefined });
+  return fixture.prompts[0].text;
+}
+
+test("agency-init asks the git-init blocking question when the folder is not a repo", async (t) => {
+  const fixture = makeHost(t);
+  rmSync(join(fixture.root, ".git"), { recursive: true, force: true });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  const text = await initPrompt(fixture);
+
+  assert.match(text, /git repository: no/);
+  assert.match(text, /BLOCKER/);
+  assert.match(text, /git init/);
+  assert.match(text, /proceed without a repo/);
+});
+
+test("agency-init proposes coder + infra first-hire drafts for a monorepo", async (t) => {
+  const fixture = makeHost(t);
+  writeFileSync(
+    join(fixture.root, "package.json"),
+    JSON.stringify({ name: "root", private: true, workspaces: ["packages/*"] }),
+  );
+  mkdirSync(join(fixture.root, "packages", "api"), { recursive: true });
+  writeFileSync(
+    join(fixture.root, "packages", "api", "package.json"),
+    JSON.stringify({ name: "api" }),
+  );
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  const text = await initPrompt(fixture);
+
+  assert.match(text, /layout: monorepo/);
+  assert.match(text, /- coder:/);
+  assert.match(text, /- infra:/);
+});
+
+test("agency-init proposes no executor hires for a docs-only folder", async (t) => {
+  const fixture = makeHost(t);
+  writeFileSync(join(fixture.root, "README.md"), "# Docs only\n");
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  const text = await initPrompt(fixture);
+
+  assert.match(text, /layout: docs-only/);
+  assert.match(text, /NO executor hires/);
+  assert.doesNotMatch(text, /\bcoder\b/);
+  assert.doesNotMatch(text, /\binfra\b/);
+});
+
+test("agency-init never proposes replacing an existing roster.yaml slot", async (t) => {
+  const fixture = makeHost(t);
+  mkdirSync(fixture.stateDir, { recursive: true });
+  writeFileSync(join(fixture.stateDir, "roster.yaml"), EXTERNAL_ROSTER + "\n");
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  const text = await initPrompt(fixture);
+
+  assert.match(text, /EXISTING ROSTER/);
+  assert.match(text, /worker/);
+  assert.match(text, /Do not propose replacing/);
+  assert.doesNotMatch(text, /- coder:/);
 });
 
