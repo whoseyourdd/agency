@@ -95,6 +95,16 @@ export class Scheduler {
     return { promoted, unblocked };
   }
 
+  /**
+   * Ready tickets in claim order: weight desc, then id. Deps already gated the
+   * promotion; this only reorders tickets that are ready.
+   */
+  readyByWeight(): Ticket[] {
+    return this.store.tickets
+      .filter((ticket) => ticket.status === "ready")
+      .sort((a, b) => (b.weight ?? 0) - (a.weight ?? 0) || a.id.localeCompare(b.id));
+  }
+
   /** Matching first: scope must intersect, skill overlap breaks ties, idle slots next (§4.2). */
   pickSlot(ticketOrId: string | Ticket): TeamSlot | undefined {
     const ticket = typeof ticketOrId === "string" ? this.store.get(ticketOrId) : ticketOrId;

@@ -452,7 +452,7 @@ export class AgencyRuntime {
     const errors: string[] = [];
     if (this.paused || this.stopped) return { claimed, errors };
 
-    for (const ticket of [...this.store.tickets]) {
+    for (const ticket of this.scheduler.readyByWeight()) {
       if (ticket.status !== "ready") continue;
       // shortcut: maxParallelByScope caps total open attempts; upgrade to per-scope buckets if needed.
       if (this.store.openAttempts().length >= this.options.maxParallelByScope) break;

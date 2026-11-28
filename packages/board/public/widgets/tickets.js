@@ -115,12 +115,19 @@ function acceptanceCount(acceptance) {
   return `<span class="mono ticket-board__acceptance">${count} cmd${count === 1 ? "" : "s"}</span>`;
 }
 
+function weightChip(ticket) {
+  const weight = Number(ticket.weight ?? 0);
+  if (!Number.isFinite(weight) || weight === 0) return "";
+  return `<span class="ticket-board__chip">w${weight}</span>`;
+}
+
 function card(ticket) {
   if (COLLAPSED.has(ticket.status)) {
     return [
       `<li class="ticket-board__card ticket-board__card--collapsed" data-ticket="${escapeHtml(ticket.id)}">`,
       `<span class="mono ticket-board__id">${escapeHtml(ticket.id)}</span>`,
       `<span class="ticket-board__mark" aria-hidden="true">${ticket.status === "done" ? "\u2713" : "\u2715"}</span>`,
+      weightChip(ticket),
       `<span class="ticket-board__title" title="${escapeHtml(ticket.title)}">${escapeHtml(ticket.title)}</span>`,
       "</li>",
     ].join("");
@@ -130,6 +137,7 @@ function card(ticket) {
     `<span class="mono ticket-board__id">${escapeHtml(ticket.id)}</span>`,
     `<span class="ticket-board__title">${escapeHtml(ticket.title)}</span>`,
     '<span class="ticket-board__meta">',
+    weightChip(ticket),
     scopeChips(ticket.scope),
     acceptanceCount(ticket.acceptance),
     "</span>",
@@ -138,7 +146,9 @@ function card(ticket) {
 }
 
 function column({ status, label }, tickets) {
-  const cards = tickets.map(card).join("");
+  // Weight desc; sort is stable, so equal weights keep the incoming order.
+  const ordered = [...tickets].sort((a, b) => (Number(b.weight ?? 0) || 0) - (Number(a.weight ?? 0) || 0));
+  const cards = ordered.map(card).join("");
   return [
     `<section class="ticket-board__column" data-column="${status}" aria-labelledby="ticket-column-${status}">`,
     `<h3 class="ticket-board__heading" id="ticket-column-${status}">`,

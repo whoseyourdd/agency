@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { loadBoardState } from "../src/state.js";
 
 const widget = (await import(new URL("../public/widgets/tickets.js", import.meta.url).href)) as {
   mount: (
@@ -35,6 +39,37 @@ function column(html: string, status: string): string {
   const end = html.indexOf("</section>", start);
   return html.slice(start, end);
 }
+
+test("state exposes ticket weight, defaulting to zero", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "agency-board-weight-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, ".agency"), { recursive: true });
+  writeFileSync(
+    join(root, ".agency", "tickets.yaml"),
+    `version: 1
+tickets:
+  - id: feat-heavy
+    title: Heavy
+    status: ready
+    deps: []
+    scope: []
+    acceptance: []
+    weight: 7
+  - id: feat-plain
+    title: Plain
+    status: ready
+    deps: []
+    scope: []
+    acceptance: []
+attempts: []
+`,
+  );
+
+  const state = await loadBoardState({ repoRoot: root, opencodeUrl: "http://127.0.0.1:1" });
+  const byId = new Map(state.tickets.map((entry) => [entry.id, entry]));
+  assert.equal(byId.get("feat-heavy")?.weight, 7);
+  assert.equal(byId.get("feat-plain")?.weight, 0);
+});
 
 test("renders one column per ticket status", () => {
   const html = render({ tickets: [ticket("feat-a", "ready")] });
@@ -89,6 +124,27 @@ test("escapes ticket ids and titles", () => {
 test("handles empty and missing ticket state", () => {
   assert.match(render({ tickets: [] }), /No tickets yet/);
   assert.match(render({}), /No tickets yet/);
+});
+
+test("sorts each column by weight, keeps ties stable, and chips only non-zero weight", () => {
+  const html = render({
+    tickets: [
+      { id: "feat-low", title: "Low", status: "ready", weight: 0 },
+      { id: "feat-tie-a", title: "Tie A", status: "ready", weight: 2 },
+      { id: "feat-high", title: "High", status: "ready", weight: 5 },
+      { id: "feat-none", title: "None", status: "ready" },
+      { id: "feat-tie-b", title: "Tie B", status: "ready", weight: 2 },
+    ],
+  });
+
+  const ready = column(html, "ready");
+  const positions = ["feat-high", "feat-tie-a", "feat-tie-b", "feat-low", "feat-none"].map((id) =>
+    ready.indexOf(`data-ticket="${id}"`),
+  );
+  assert.deepEqual([...positions].sort((a, b) => a - b), positions);
+  assert.match(ready, />w5</);
+  assert.match(ready, />w2</);
+  assert.doesNotMatch(ready, />w0</);
 });
 
 test("renders done and cancelled tickets as collapsed single lines", () => {

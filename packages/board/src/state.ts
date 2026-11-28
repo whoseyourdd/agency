@@ -82,7 +82,7 @@ export async function loadBoardState(options: BoardStateOptions): Promise<BoardS
   ]);
   return {
     generatedAt: new Date().toISOString(),
-    tickets: store.tickets,
+    tickets: store.tickets.map((ticket) => ({ ...ticket, weight: ticket.weight ?? 0 })),
     attempts: store.attempts,
     threads,
     gitGraph: git.commits,

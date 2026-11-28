@@ -43,6 +43,8 @@ export interface Ticket {
   failures?: number;
   /** Optional hints used to prefer a slot with matching skills (§4.2). */
   skills?: string[];
+  /** Importance signal: ready tickets with higher weight are claimed first; defaults to 0. */
+  weight?: number;
 }
 
 export type AttemptStatus = "open" | "revoked" | "done" | "failed";

@@ -244,6 +244,46 @@ test("poison-pill: repeated failures block the ticket permanently", async (t) =>
   assert.equal(store.get(ticket.id)?.status, "blocked");
 });
 
+test("readyByWeight orders by weight desc then id; deps still gate promotion", (t) => {
+  const store = newStore(t);
+  const scheduler = new Scheduler(store, generalSlots);
+  const dep = ready(store, { id: "feat-dep", prefix: "feat", title: "dep" });
+  const low = ready(store, { id: "feat-low", prefix: "feat", title: "low" });
+  const midZ = ready(store, { id: "feat-z", prefix: "feat", title: "mid z" });
+  const midB = ready(store, { id: "feat-b", prefix: "feat", title: "mid b" });
+  const high = ready(store, { id: "feat-high", prefix: "feat", title: "high" });
+  const heavyBlocked = store.create({
+    id: "feat-heavy",
+    prefix: "feat",
+    title: "heavy",
+    deps: [dep.id],
+  });
+  for (const [ticket, weight] of [
+    [low, 0],
+    [midZ, 2],
+    [midB, 2],
+    [high, 5],
+    [heavyBlocked, 9],
+  ] as const) {
+    store.updateTicket(ticket.id, { weight }, { audit: false });
+  }
+
+  assert.deepEqual(
+    scheduler.readyByWeight().map((ticket) => ticket.id),
+    ["feat-high", "feat-b", "feat-z", "feat-dep", "feat-low"],
+  );
+  // Weight never promotes a ticket ahead of its deps.
+  assert.deepEqual(scheduler.promote().promoted, []);
+  assert.equal(store.get("feat-heavy")?.status, "pending");
+
+  markDone(store, dep.id);
+  assert.deepEqual(scheduler.promote().promoted, ["feat-heavy"]);
+  assert.deepEqual(
+    scheduler.readyByWeight().map((ticket) => ticket.id),
+    ["feat-heavy", "feat-high", "feat-b", "feat-z", "feat-low"],
+  );
+});
+
 test("maxOpenAttempts caps dispatch and records a guard-trip", async (t) => {
   const store = newStore(t);
   const scheduler = new Scheduler(store, generalSlots, { guards: { maxOpenAttempts: 1 } });
