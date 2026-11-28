@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { GuardConfig } from "agency-core";
 import { BoardSessions } from "./sessions.js";
 import { loadBoardState } from "./state.js";
 
@@ -31,6 +32,8 @@ export interface BoardServerOptions {
   staticDir?: string;
   /** Running OpenCode server for `/api/sessions`. Defaults to `OPENCODE_URL`, then 127.0.0.1:4096. */
   opencodeUrl?: string;
+  /** Guard caps reported in `/api/state` cost fields; defaults to `DEFAULT_GUARDS`. */
+  guards?: Partial<GuardConfig>;
 }
 
 export interface RunningBoard {
@@ -46,7 +49,14 @@ export function createBoardServer(options: BoardServerOptions = {}): Server {
   const sessions = new BoardSessions({ baseUrl: options.opencodeUrl, directory: repoRoot });
 
   return createServer((request, response) => {
-    handle(request, response, { repoRoot, stateDir, staticDir, sessions }).catch((error: unknown) => {
+    handle(request, response, {
+      repoRoot,
+      stateDir,
+      staticDir,
+      sessions,
+      opencodeUrl: options.opencodeUrl,
+      guards: options.guards,
+    }).catch((error: unknown) => {
       if (response.headersSent) {
         response.end();
         return;
@@ -84,6 +94,8 @@ interface HandlerContext {
   stateDir: string;
   staticDir: string;
   sessions: BoardSessions;
+  opencodeUrl?: string;
+  guards?: Partial<GuardConfig>;
 }
 
 class HttpError extends Error {
@@ -104,7 +116,12 @@ async function handle(request: IncomingMessage, response: ServerResponse, contex
       methodNotAllowed(response, "GET, HEAD");
       return;
     }
-    const state = await loadBoardState({ repoRoot: context.repoRoot, stateDir: context.stateDir });
+    const state = await loadBoardState({
+      repoRoot: context.repoRoot,
+      stateDir: context.stateDir,
+      opencodeUrl: context.opencodeUrl,
+      guards: context.guards,
+    });
     sendJson(response, 200, state, method === "HEAD");
     return;
   }
