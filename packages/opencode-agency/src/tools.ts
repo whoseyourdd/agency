@@ -51,7 +51,8 @@ export function toolDefinitions(runtime: AgencyRuntime): ToolDefinition[] {
         approved: { type: "boolean" },
       }),
       options: { namespace: "agency", codemode: true },
-      execute: async (input) => {
+      execute: async (input, context) => {
+        runtime.noteControlSession((context as { sessionID?: string } | undefined)?.sessionID);
         if (input.approved === true) {
           const dispatched = await runtime.promote();
           return json({ dispatched: dispatched.claimed, errors: dispatched.errors });

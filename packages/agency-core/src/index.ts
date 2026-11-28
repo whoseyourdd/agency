@@ -1,4 +1,5 @@
 export * from "./types.js";
+export * from "./preflight.js";
 export * from "./audit.js";
 export * from "./guards.js";
 export * from "./lock.js";

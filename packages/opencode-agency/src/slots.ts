@@ -74,7 +74,16 @@ export class SlotRuntime {
   constructor(
     private readonly host: SessionHost,
     private readonly slots: TeamSlot[],
+    /** One-line activity mirrors, posted into the PM's control session. */
+    private readonly notify?: (text: string) => void,
   ) {}
+
+  /** The PM session that started the run: executor sessions link to it as children. */
+  setParentSession(sessionID: string | undefined): void {
+    this.parentSession = sessionID;
+  }
+
+  private parentSession?: string;
 
   sessionFor(slotName: string): string | undefined {
     return this.sessions.get(slotName);
@@ -104,7 +113,14 @@ export class SlotRuntime {
 
     let sessionID = this.sessions.get(slot.slot);
     if (!sessionID) {
-      const session = await this.host.create({ title: `agency:${slot.slot}` });
+      // Link to the PM session so the executor shows up in its session tree;
+      // hosts that reject parentID fall back to a top-level session.
+      let session: { id: string };
+      try {
+        session = await this.host.create({ title: `agency:${slot.slot}`, parentID: this.parentSession });
+      } catch {
+        session = await this.host.create({ title: `agency:${slot.slot}` });
+      }
       sessionID = session.id;
       try {
         await this.host.update({ sessionID, permissions: executorPermissions() });
@@ -119,6 +135,7 @@ export class SlotRuntime {
       model: { providerID: slot.provider, id: slot.model },
     });
     await this.host.prompt({ sessionID, text: ticketPrompt(ticket, slot, attempt) });
+    this.notify?.(`${slot.slot} claimed ${ticket.id} (${attempt.attempt_id}) — session ${sessionID}`);
     return sessionID;
   }
 }

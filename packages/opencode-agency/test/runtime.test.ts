@@ -40,7 +40,21 @@ function makeHost(t: TestContext, options: Record<string, unknown> = {}): Fixtur
   let counter = 0;
 
   const ctx: AgencyContext = {
-    options: { stateDir, ...options },
+    options: {
+      stateDir,
+      preFlight: async () => ({
+        dir: root,
+        integrationBranch: "integration",
+        isRepo: true,
+        hasCommits: true,
+        hasIntegrationBranch: true,
+        githubLoggedIn: true,
+        githubAccount: "test",
+        blockers: [],
+        notes: [],
+      }),
+      ...options,
+    },
     tool: {
       transform: async (callback: (editor: ToolEditor) => void) => {
         callback({

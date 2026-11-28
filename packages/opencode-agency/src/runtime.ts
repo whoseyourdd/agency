@@ -8,12 +8,14 @@ import {
   escalate as fileEscalation,
   loadRoster,
   mergeTicket,
+  preFlight as runPreFlight,
   resolveGuards,
   saveRoster,
   type EscalationOutcome,
   type GuardConfig,
   type MergeResult,
   type NewTicket,
+  type PreFlightResult,
   type TeamSlot,
   type Ticket,
 } from "agency-core";
@@ -30,6 +32,8 @@ export interface AgencyOptions {
   stateDir?: string;
   guards?: Partial<GuardConfig>;
   slots?: TeamSlot[];
+  /** Injectable preflight (tests); default validates the real workspace. */
+  preFlight?: (dir: string, integrationBranch: string) => Promise<PreFlightResult>;
 }
 
 export interface ResolvedAgencyOptions {
@@ -130,6 +134,9 @@ export class AgencyRuntime {
   readonly rosterFile: string;
   paused = false;
 
+  /** The session driving the run: receives activity mirrors and parents executors. */
+  controlSessionID?: string;
+
   private readonly controller = new AbortController();
   private stopped = false;
 
@@ -139,6 +146,7 @@ export class AgencyRuntime {
     raw: AgencyOptions = {},
   ) {
     this.options = resolveAgencyOptions(raw as Record<string, unknown>);
+    this.preFlightFn = raw.preFlight;
     this.store = TicketStore.load(this.options.stateDir);
     this.board = new Board(this.options.stateDir);
     this.rosterFile = join(this.options.stateDir, "roster.yaml");
@@ -146,7 +154,41 @@ export class AgencyRuntime {
     const persisted = loadRoster(this.rosterFile);
     this.slots = (persisted ?? this.options.slots).slice(0, this.options.maxMembers);
     this.scheduler = new Scheduler(this.store, this.slots, { guards: this.options.guards });
-    this.slotsRuntime = new SlotRuntime(this.sessionHost, this.slots);
+    this.slotsRuntime = new SlotRuntime(this.sessionHost, this.slots, (text) => void this.mirror(text));
+  }
+
+  private preFlightFn?: (dir: string, integrationBranch: string) => Promise<PreFlightResult>;
+
+  /** Remember the PM session so executor activity is mirrored into it. */
+  noteControlSession(sessionID: string | undefined): void {
+    if (sessionID) {
+      this.controlSessionID = sessionID;
+      this.slotsRuntime.setParentSession(sessionID);
+    }
+  }
+
+  private async mirror(text: string): Promise<void> {
+    if (!this.controlSessionID) return;
+    try {
+      await this.sessionHost.synthetic?.({ sessionID: this.controlSessionID, text });
+    } catch {
+      // mirroring is visibility sugar; the board and audit log carry the truth
+    }
+  }
+
+  /** Validate the workspace + GitHub login. Blockers are questions for the human. */
+  async preFlightText(): Promise<string> {
+    const result = await (this.preFlightFn ?? runPreFlight)(
+      process.cwd(),
+      this.options.integrationBranch,
+    );
+    const lines = [
+      ...result.notes,
+      ...result.blockers.map((b) => `BLOCKER — ${b}`),
+    ];
+    if (result.blockers.length > 0) lines.push("PREFLIGHT: BLOCKED");
+    else lines.push("PREFLIGHT: OK");
+    return lines.join("\n");
   }
 
   /** Stage a PM-drafted graph as pending: nothing is spawned until promote(). */
@@ -160,8 +202,20 @@ export class AgencyRuntime {
     });
   }
 
-  /** Human approval: pending -> ready, then dispatch to free matching slots. */
+  /** Human approval: pending -> ready, then dispatch to free matching slots.
+   *  Refuses while preflight has unresolved blockers — the PM must ask the
+   *  user (blocking) first; nothing spawns into an unvalidated workspace. */
   async promote(): Promise<PumpResult> {
+    const result = await (this.preFlightFn ?? runPreFlight)(
+      process.cwd(),
+      this.options.integrationBranch,
+    );
+    if (result.blockers.length > 0) {
+      throw new AgencyError(
+        `preflight blocked — ask the user to resolve each item, then call tickets_plan with approved:true again:\n` +
+          result.blockers.map((b) => `- ${b}`).join("\n"),
+      );
+    }
     this.scheduler.promote();
     return this.pump();
   }
@@ -206,6 +260,11 @@ export class AgencyRuntime {
       commits: input.commits,
       finding: input.summary,
     });
+    this.mirror(
+      input.ok === false
+        ? `${input.ticketId} failed its criteria — blocked with finding: ${input.summary ?? "(none)"}`
+        : `${input.ticketId} passed its criteria (${input.commits.length} commit${input.commits.length === 1 ? "" : "s"})`,
+    );
     let merge: MergeResult | undefined;
     if (ticket.status === "review" && this.options.autoMerge === "on-acceptance-tests") {
       merge = await this.mergeNow(ticket.id);
