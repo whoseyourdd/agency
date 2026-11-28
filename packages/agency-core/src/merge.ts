@@ -13,6 +13,7 @@ import { DEFAULT_GUARDS } from "./guards.js";
 import { LockHeldError, StateLock } from "./lock.js";
 import type { TicketStore } from "./store.js";
 import { AgencyError, type Ticket } from "./types.js";
+import { removeTicketWorktree } from "./worktrees.js";
 
 export interface MergeOptions {
   repo: string;
@@ -20,6 +21,8 @@ export interface MergeOptions {
   acceptanceCmdTimeoutSec: number;
   /** Full integration suite commands; defaults to the guards config. */
   integrationTests?: string[];
+  /** Defaults to `<stateDir>/worktrees`; must match the dispatch path. */
+  worktreesDir?: string;
 }
 
 export interface MergeFailure {
@@ -73,14 +76,34 @@ function block(store: TicketStore, ticketId: string, finding: string): Ticket {
   return store.transition(ticketId, "blocked", { note: finding });
 }
 
+/** In-process merge queue; the StateLock below still guards against other processes. */
+let mergeQueue: Promise<unknown> = Promise.resolve();
+
+function serializedMerge<T>(task: () => Promise<T>): Promise<T> {
+  const run = mergeQueue.then(task, task);
+  mergeQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 /**
  * Merge the ticket branch into integration and run the ticket criteria plus the
  * full integration suite on the merged tree (§4.3). Any failure is reverted
- * atomically and the ticket returns blocked with the failure detail. A second
- * merge holds its own lock, so two drivers never rewrite the integration tree at
- * once.
+ * atomically and the ticket returns blocked with the failure detail. Merges
+ * queue in-process and then hold their own lock, so two drivers never rewrite
+ * the integration tree at once and concurrent merges both land.
  */
-export async function mergeTicket(
+export function mergeTicket(
+  store: TicketStore,
+  ticketId: string,
+  options: MergeOptions,
+): Promise<MergeResult> {
+  return serializedMerge(() => mergeTicketLocked(store, ticketId, options));
+}
+
+async function mergeTicketLocked(
   store: TicketStore,
   ticketId: string,
   options: MergeOptions,
@@ -174,6 +197,11 @@ async function mergeLocked(
   }
 
   const commit = await revParse(options.repo, "HEAD");
+  await removeTicketWorktree(store, ticketId, {
+    repo: options.repo,
+    worktreesDir: options.worktreesDir,
+    integrationBranch: integration,
+  });
   return {
     ok: true,
     ticket: store.transition(ticketId, "done", { note: `merged ${commit}` }),
