@@ -4,7 +4,9 @@ import { afterEach, test } from "node:test";
 
 const widget = (await import(new URL("../public/widgets/sessions.js", import.meta.url).href)) as {
   mount: (element: { innerHTML: string; querySelector: (selector: string) => FakeNode | null }, state: unknown) => void;
-  renderSessions: (sessions: unknown[], selectedID: string) => string;
+  renderSessions: (sessions: unknown[], selectedID: string, now?: number) => string;
+  sessionStatus: (session: unknown, now?: number) => string;
+  relativeAge: (timestamp: unknown, now?: number) => string;
 };
 
 interface ClosestTarget {
@@ -25,6 +27,9 @@ interface FakeNode {
   disabled: boolean;
   hidden: boolean;
   dataset: Record<string, string>;
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
   listeners: Record<string, Listener[]>;
   addEventListener: (type: string, listener: Listener) => void;
 }
@@ -37,6 +42,9 @@ function fakeNode(): FakeNode {
     disabled: false,
     hidden: false,
     dataset: {},
+    scrollTop: 0,
+    scrollHeight: 0,
+    clientHeight: 0,
     listeners: {},
     addEventListener(type, listener) {
       (node.listeners[type] ??= []).push(listener);
@@ -55,6 +63,8 @@ function harness() {
     prompt: fakeNode(),
     text: fakeNode(),
     send: fakeNode(),
+    promptNotice: fakeNode(),
+    pause: fakeNode(),
     feed: fakeNode(),
   };
   const selectors: Record<string, FakeNode> = {
@@ -66,6 +76,8 @@ function harness() {
     '[data-role="prompt"]': nodes.prompt,
     '[data-role="text"]': nodes.text,
     '[data-role="send"]': nodes.send,
+    '[data-role="prompt-notice"]': nodes.promptNotice,
+    '[data-role="pause"]': nodes.pause,
     '[data-role="feed"]': nodes.feed,
   };
   const root = {
@@ -244,4 +256,103 @@ test("shows an error when the session list cannot be loaded", async () => {
   assert.equal(nodes.notice.hidden, false);
   assert.match(nodes.notice.textContent, /Sessions unavailable/);
   assert.equal(nodes.notice.dataset.kind, "error");
+});
+
+test("session rows render live and idle badges with relative age", () => {
+  const now = 1_700_000_000_000;
+  const html = widget.renderSessions(
+    [
+      { id: "live", title: "Live", time: { updated: now - 20_000 } },
+      { id: "idle", title: "Idle", time: { updated: now - 5 * 60_000 } },
+      { id: "legacy", title: "Legacy" },
+    ],
+    "live",
+    now,
+  );
+
+  assert.match(html, /data-session-id="live" aria-pressed="true"[\s\S]*?data-status="live"/);
+  assert.match(html, /data-session-id="idle" aria-pressed="false"[\s\S]*?data-status="idle"/);
+  assert.match(html, /data-session-id="legacy" aria-pressed="false"[\s\S]*?data-status="idle"/);
+  assert.match(html, />20s</);
+  assert.match(html, />5m</);
+  assert.equal(widget.sessionStatus({ time: { updated: now - 1_000 } }, now), "live");
+  assert.equal(widget.relativeAge(now - 26 * 60 * 60_000, now), "1d");
+});
+
+test("pause toggle holds the feed and counts events until resumed", async () => {
+  const { root, nodes } = harness();
+  stubFetch([{ id: "s1", title: "One" }]);
+  stubEventSource();
+  widget.mount(root, {});
+  await flush();
+
+  const source = FakeEventSource.instances[0];
+  assert.ok(source?.onmessage);
+  const frame = { data: JSON.stringify({ type: "session.updated", properties: { sessionID: "s1" } }) };
+
+  source.onmessage(frame);
+  assert.match(nodes.feed.innerHTML, /session\.updated/);
+  assert.equal(nodes.pause.textContent, "Pause");
+
+  nodes.pause.listeners.click?.[0]?.({});
+  assert.equal(nodes.pause.textContent, "Resume");
+  assert.equal(nodes.pause.dataset.paused, "true");
+
+  source.onmessage(frame);
+  source.onmessage(frame);
+  assert.equal(nodes.pause.textContent, "Resume · 2 new");
+
+  nodes.pause.listeners.click?.[0]?.({});
+  assert.equal(nodes.pause.textContent, "Pause");
+  assert.equal(nodes.pause.dataset.paused, "false");
+
+  // Scrolling up pins off autoscroll; returning to the bottom resumes it.
+  nodes.feed.scrollHeight = 100;
+  nodes.feed.clientHeight = 20;
+  nodes.feed.scrollTop = 40;
+  nodes.feed.listeners.scroll?.[0]?.({});
+  assert.equal(nodes.pause.dataset.paused, "true");
+  nodes.feed.scrollTop = 80;
+  nodes.feed.listeners.scroll?.[0]?.({});
+  assert.equal(nodes.pause.dataset.paused, "false");
+});
+
+test("send is disabled while a prompt is in flight and failures show inline", async () => {
+  const { root, nodes } = harness();
+  let resolvePrompt: (() => void) | undefined;
+  let promptStatus = 202;
+  (globalThis as { fetch: typeof fetch }).fetch = (async (url: string | URL, options?: FetchCall["options"]) => {
+    if (String(url) === "/api/sessions" && !options) return json([{ id: "s1", title: "One" }]);
+    if (/^\/api\/sessions\/[^/]+\/prompt$/.test(String(url))) {
+      if (promptStatus >= 400) return json({}, promptStatus);
+      return new Promise((resolve) => {
+        resolvePrompt = () => resolve(json({}, 202));
+      });
+    }
+    return json({}, 404);
+  }) as unknown as typeof fetch;
+  stubEventSource();
+  widget.mount(root, {});
+  await flush();
+
+  nodes.text.value = "ship it";
+  const submit = nodes.prompt.listeners.submit?.[0];
+  assert.ok(submit);
+  const pending = submit({ preventDefault() {} });
+  assert.equal(nodes.text.disabled, true);
+  assert.equal(nodes.send.disabled, true);
+
+  resolvePrompt?.();
+  await pending;
+  await flush();
+  assert.equal(nodes.text.disabled, false);
+  assert.equal(nodes.send.disabled, false);
+
+  promptStatus = 500;
+  nodes.text.value = "try again";
+  await submit({ preventDefault() {} });
+  await flush();
+  assert.equal(nodes.promptNotice.hidden, false);
+  assert.match(nodes.promptNotice.textContent, /Prompt failed/);
+  assert.equal(nodes.send.disabled, false);
 });
