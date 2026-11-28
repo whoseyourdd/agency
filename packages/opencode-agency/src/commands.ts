@@ -58,29 +58,19 @@ Human input: ${prompt.text.trim() || "(none)"}`,
     editor.add({
       name: "agency-init-monorepo",
       description:
-        "Scaffold .agency/ for a monorepo with a leader/backend/frontend roster (backend: server/, frontend: client/).",
+        "Scaffold .agency/ for a monorepo preset (coder + infra; confirms server/ and client/ actually exist).",
       execute: async ({ sessionID, prompt }) => {
         const preflight = await runtime.preFlightText();
         const scaffold = runtime.initScaffold();
         const roster = [
           {
-            slot: "leader",
+            slot: "coder",
             scope: ["**"],
-            skills: ["orchestrator", "micro-tasks", "docs-writing"],
-            provider: "opencode-go",
-            model: "deepseek-v4.1-flash",
-          },
-          {
-            slot: "backend",
-            scope: ["server/**"],
-            skills: ["clean-code", "ponytail", "tdd", "coder"],
-            provider: "opencode-go",
-            model: "deepseek-v4.1-flash",
-          },
-          {
-            slot: "frontend",
-            scope: ["client/**"],
-            skills: ["clean-code", "ponytail", "design-taste-frontend", "coder", "components"],
+            persona:
+              "Senior software engineer. Owns the ticket end to end and stays inside its scope. " +
+              "Reads the whole repo for context, writes only the ticket's lane, and states findings " +
+              "in one line + evidence (file:line). UI tickets may name design skills — follow them.",
+            skills: ["clean-code", "ponytail", "tdd", "coder", "components", "design-taste-frontend"],
             provider: "opencode-go",
             model: "deepseek-v4.1-flash",
           },
@@ -89,7 +79,7 @@ Human input: ${prompt.text.trim() || "(none)"}`,
             scope: ["infra/**", ".github/**", "docker*", "Makefile", "*.yml", "*.yaml"],
             persona:
               "Senior infrastructure engineer. Owns build, CI, containers, and deployment configs. " +
-              "Changes are reversible and reviewed: never touches application code (that is backend/frontend's lane) — " +
+              "Changes are reversible and reviewed: never touches application code (that is coder's lane) — " +
               "out-of-scope needs go back to the PM as a ticket. States findings in one line + evidence (file:line).",
             skills: ["clean-code", "ponytail", "coder"],
             provider: "opencode-go",

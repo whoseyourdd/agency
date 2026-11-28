@@ -26,16 +26,32 @@ executor subagent agents in your global OpenCode config
 (`~/.config/opencode/opencode.json`). Companion targets: `make uninstall`,
 `make update`, `make test`.
 
-Default roster (edit after install in the global config; every slot is a
-`subagent`-mode agent pinned to `deepseek-v4.1-flash`, with captain tools,
-network, and nested subagents denied):
+The agency ships minimal. The **project-manager** is your main OpenCode session:
+it reads the goal, drafts the ticket DAG, stages it for your approval, and owns
+`.agency/tickets.yaml`. Executor slots are hired on demand — `agency hire` has
+the PM draft the persona and you approve it; nothing spawns until the slot's
+first ticket is claimed. After install the global config offers two executors
+(every slot is a `subagent`-mode agent pinned to a concrete provider + model,
+with captain tools, network, and nested subagents denied):
 
-| slot     | scope                                          | skills                                                          |
-|----------|------------------------------------------------|-----------------------------------------------------------------|
-| leader   | `**`                                           | orchestrator, micro-tasks, docs-writing                         |
-| backend  | `server/**`                                    | clean-code, ponytail, tdd, coder                                |
-| frontend | `client/**`                                    | clean-code, ponytail, design-taste-frontend, coder, components  |
-| infra    | `infra/**`, `.github/**`, `docker*`, `Makefile`| clean-code, ponytail, coder                                     |
+| slot  | scope                                           | skills                                                             |
+|-------|-------------------------------------------------|--------------------------------------------------------------------|
+| coder | `**`                                            | clean-code, ponytail, tdd, coder, components, design-taste-frontend |
+| infra | `infra/**`, `.github/**`, `docker*`, `Makefile` | clean-code, ponytail, coder                                        |
+
+The `leader` agent stays available to the PM as on-demand planning support: for
+sprint-scale goals it drafts a ticket graph in a fresh context; the draft is
+data and the PM owns the final graph.
+
+**Skills ride on tickets.** A ticket may name skill ids (`skills:`); the
+scheduler routes it to a matching slot, and the executor prompt carries only
+those procedures — shipped skills inline their content, host-installed folder
+skills get a pointer to their `SKILL.md`. UI tickets, for example, name
+`design-taste-frontend`, installed per workspace rather than shipped:
+
+```bash
+npx skills add https://github.com/leonxlnx/taste-skill --skill design-taste-frontend
+```
 
 ## Use
 
@@ -87,6 +103,8 @@ Agent-to-agent integration (drive the agency from another agent or host):
 
 ## Status
 
-v0.1 — core + shell complete, 44/44 headless tests green, battle-tested on a
+v0.1 — core + shell complete, 45/45 headless tests green, battle-tested on a
 first real run (routing, preflight, and recovery fixes landed from it). Not
-yet npm-published; install is clone + `make install`.
+yet npm-published; install is clone + `make install`. Next up: a review lane
+(`reviewer` slot + fresh-context diff review feeding FIX tickets) and a PM
+research skill.
