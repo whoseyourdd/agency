@@ -10,7 +10,22 @@ export interface GitResult {
 const MAX_BUFFER = 16 * 1024 * 1024;
 
 /** Run git with an argv array; ticket text is never interpolated into a shell (§8.1). */
+/** Run git with an argv array; ticket text is never interpolated into a shell (§8.1).
+ *  Args are validated first: a non-string element crashes inside the host's exec
+ *  plumbing as an opaque validation error ("paths[0]"); here it becomes an
+ *  actionable finding naming the exact position and value. */
 export function git(args: string[], cwd: string): Promise<GitResult> {
+  if (!Array.isArray(args) || !cwd) {
+    return Promise.resolve({ code: 1, stdout: "", stderr: `git call rejected: args=${JSON.stringify(args)} cwd=${JSON.stringify(cwd)}` });
+  }
+  const bad = args.findIndex((arg) => typeof arg !== "string");
+  if (bad !== -1) {
+    return Promise.resolve({
+      code: 1,
+      stdout: "",
+      stderr: `git ${args[0]}: args[${bad}] is ${args[bad] === undefined ? "undefined" : JSON.stringify(args[bad])} (full args: ${JSON.stringify(args)})`,
+    });
+  }
   return new Promise((resolve) => {
     execFile(
       "git",

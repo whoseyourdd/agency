@@ -115,6 +115,13 @@ async function createTicketWorktreeLocked(
     for (const depId of ticket.deps) {
       const dep = store.get(depId);
       if (dep?.status !== "done") continue;
+      // squash merges delete dep branches; a missing branch string must not
+      // reach git exec (host surfaces it as an opaque "paths[0]" validation).
+      if (!dep.branch) {
+        const finding = `base-merge: completed dep ${dep.id} has no branch recorded`;
+        await cleanup(options.repo, path, branch);
+        return { ok: false, path, branch, finding };
+      }
       if (!(await branchExists(options.repo, dep.branch))) {
         const finding = `base-merge: completed dep ${dep.id} branch ${dep.branch} is missing`;
         await cleanup(options.repo, path, branch);

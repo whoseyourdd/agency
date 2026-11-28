@@ -136,3 +136,29 @@ test("concurrent merges of two tickets both succeed and stay serialized", async 
     assert.equal(existsSync(worktrees[index]), false);
   }
 });
+
+test("git args guard: non-string arg becomes a precise finding, not a host validation error", async (t) => {
+  const fixture = await makeFixture(t);
+  const dep = fixture.store.create({
+    id: "feat-dep-nobranch",
+    prefix: "feat",
+    title: "dep without branch",
+    status: "done",
+    scope: ["src/**"],
+    acceptance: ["true"],
+  });
+  fixture.store.updateTicket(dep.id, { branch: undefined as unknown as string });
+  const ticket = fixture.store.create({
+    id: "feat-child-nobranch",
+    prefix: "feat",
+    title: "child of branchless dep",
+    status: "ready",
+    scope: ["src/**"],
+    acceptance: ["true"],
+    deps: [dep.id],
+  });
+  await fixture.scheduler.claim(ticket.id);
+  const worktree = await createTicketWorktree(fixture.store, ticket.id, { repo: fixture.repo });
+  assert.equal(worktree.ok, false);
+  assert.match(worktree.finding ?? "", /no branch recorded/);
+});
