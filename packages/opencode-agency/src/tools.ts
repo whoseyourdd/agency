@@ -170,7 +170,7 @@ export function toolDefinitions(runtime: AgencyRuntime): ToolDefinition[] {
     {
       name: "tickets_claim",
       description:
-        "Claim a ready ticket and get its subagent dispatch package: launch the returned `agent` via your subagent tool with the returned `prompt` verbatim (the child session is the executor).",
+        "Headless/manual fallback only: claim a ready ticket and get its subagent dispatch package ({ agent, prompt } for your own subagent tool). Normal dispatch is automatic after tickets_plan(approved:true).",
       input: object({ ticketId: TICKET_ID, slot: STRING }, ["ticketId"]),
       options: { namespace: "agency", codemode: true },
       execute: async (input, context) => {

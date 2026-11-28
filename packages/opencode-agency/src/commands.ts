@@ -129,7 +129,7 @@ ${BLOCKING_RULE}
 2. Read the charter and the repo map, then draft a ticket DAG: id, title, deps, scope globs, and 1-3 runnable acceptance commands per ticket.
 3. Stage it with agency_tickets_plan. Tickets land as pending and NOTHING spawns.
 4. STOP and present the graph for human approval. Call agency_tickets_plan again with approved:true only after the human explicitly confirms in chat.
-5. DISPATCH (after approval): for each ready ticket call agency_tickets_claim — it returns { agent, prompt }; launch your subagent tool with that agent id and pass the prompt VERBATIM. The child session is the executor and reports itself via agency_tickets_report / agency_tickets_escalate. Never run the ticket work in your own session; never invent the prompt.`,
+5. DISPATCH (after approval): the server auto-dispatches every ready ticket into child sessions (promote() -> claimAndSpawn -> SlotRuntime.start). You only monitor: call agency_tickets_status and read the board. Never launch subagents and never run ticket work in your own session. agency_tickets_claim (returns { agent, prompt } for your own subagent tool) is the headless/manual fallback only, when the host cannot auto-dispatch. The child session is the executor and reports itself via agency_tickets_report / agency_tickets_escalate.`,
         });
       },
     });
