@@ -483,6 +483,33 @@ test("concurrent promote calls claim one ready ticket exactly once", async (t) =
   assert.deepEqual([...first.claimed, ...second.claimed], ["feat-once"]);
 });
 
+test("pump promotes deps-satisfied tickets after merge without re-approval", async (t) => {
+  const fixture = makeHost(t, { slots: [DEV_SLOT] });
+  const runtime = await setupAgency(fixture.ctx);
+  t.after(() => runtime.stop());
+
+  runtime.stage([
+    { id: "feat-scaffold", title: "Scaffold", scope: ["src/a/**"], acceptance: ["true"] },
+    {
+      id: "feat-dependent",
+      title: "Dependent",
+      deps: ["feat-scaffold"],
+      scope: ["src/b/**"],
+      acceptance: ["true"],
+    },
+  ]);
+  await runtime.promote();
+  assert.equal(fixture.prompts.filter((p) => p.text.includes("TICKET feat-scaffold")).length, 1);
+  assert.equal(runtime.store.require("feat-dependent").status, "pending");
+
+  const attemptId = runtime.store.require("feat-scaffold").attemptId!;
+  await runtime.report({ ticketId: "feat-scaffold", attemptId, commits: ["abc123"] });
+  await runtime.merge("feat-scaffold");
+
+  assert.equal(runtime.store.require("feat-dependent").status, "in_progress");
+  assert.equal(fixture.prompts.filter((p) => p.text.includes("TICKET feat-dependent")).length, 1);
+});
+
 test("concurrent pump from report and a tool call spawns a ready ticket once", async (t) => {
   const fixture = makeHost(t, { slots: [DEV_SLOT] });
   const runtime = await setupAgency(fixture.ctx);

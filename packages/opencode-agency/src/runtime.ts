@@ -33,7 +33,7 @@ export type AutoMergeMode = "off" | "on-acceptance-tests";
 export interface AgencyOptions {
   integrationBranch?: string;
   maxMembers?: number;
-  maxParallelByScope?: number;
+  maxOpenAttempts?: number;
   autoMerge?: AutoMergeMode;
   stateDir?: string;
   guards?: Partial<GuardConfig>;
@@ -45,7 +45,7 @@ export interface AgencyOptions {
 export interface ResolvedAgencyOptions {
   integrationBranch: string;
   maxMembers: number;
-  maxParallelByScope: number;
+  maxOpenAttempts: number;
   autoMerge: AutoMergeMode;
   stateDir: string;
   guards: GuardConfig;
@@ -202,7 +202,7 @@ export function resolveAgencyOptions(raw: Record<string, unknown> = {}): Resolve
     integrationBranch:
       typeof raw.integrationBranch === "string" ? raw.integrationBranch : "integration",
     maxMembers: positiveInt(raw.maxMembers, 8),
-    maxParallelByScope: positiveInt(raw.maxParallelByScope, 3),
+    maxOpenAttempts: positiveInt(raw.maxOpenAttempts, 3),
     autoMerge: raw.autoMerge === "on-acceptance-tests" ? "on-acceptance-tests" : "off",
     stateDir: typeof raw.stateDir === "string" ? raw.stateDir : ".agency",
     guards: resolveGuards((raw.guards as Partial<GuardConfig>) ?? {}),
@@ -452,10 +452,13 @@ export class AgencyRuntime {
     const errors: string[] = [];
     if (this.paused || this.stopped) return { claimed, errors };
 
+    // Promotion is a mechanical consequence of an approved graph: after any
+    // merge, deps-satisfied tickets become ready without a second approval.
+    this.scheduler.promote();
     for (const ticket of this.scheduler.readyByWeight()) {
       if (ticket.status !== "ready") continue;
-      // shortcut: maxParallelByScope caps total open attempts; upgrade to per-scope buckets if needed.
-      if (this.store.openAttempts().length >= this.options.maxParallelByScope) break;
+      // shortcut: maxOpenAttempts caps total open attempts (not per-scope); upgrade to per-scope buckets if needed.
+      if (this.store.openAttempts().length >= this.options.maxOpenAttempts) break;
       const slot = this.scheduler.pickSlot(ticket);
       // Never hand a busy slot a second ticket; the ticket waits for the next pump.
       if (!slot || this.store.openAttempts().some((attempt) => attempt.slot === slot.slot)) continue;
@@ -463,7 +466,11 @@ export class AgencyRuntime {
         await this.claimAndSpawn(ticket.id, slot.slot);
         claimed.push(ticket.id);
       } catch (error) {
-        errors.push(`${ticket.id}: ${(error as Error).message}`);
+        const message = `${ticket.id}: ${(error as Error).message}`;
+        errors.push(message);
+        // Make the mode change visible: the ticket stays ready; the PM can
+        // launch it via the manual claim fallback.
+        this.mirror(`dispatch failed — ${message} (ticket stays ready; retry on next pump or claim manually)`);
       }
     }
     return { claimed, errors };
